@@ -17,8 +17,14 @@ import {
   toLegalDocumentSummaryDTO,
   type SupportedMimeType,
 } from '../models/LegalDocument.js';
+import {
+  DocumentChunk,
+  EMBEDDING_STATUSES,
+  toDocumentChunkDTO,
+} from '../models/DocumentChunk.js';
 import { IngestionPipeline } from '../services/ingestion/index.js';
 import { parseLegalDocumentStructure } from '../services/parsing/index.js';
+import { indexLegalDocument, rebuildCorpusEmbeddings } from '../services/retrieval/index.js';
 import { createStorageService } from '../services/storage/index.js';
 import { persistParsedDocumentProvisions } from '../services/versioning/index.js';
 import { AppError, asyncHandler } from '../utils/errors.js';
@@ -199,6 +205,18 @@ const parseDocumentBodySchema = z
   })
   .default({});
 
+const indexDocumentBodySchema = z
+  .object({
+    forceReembed: z.boolean().optional().default(false),
+  })
+  .default({});
+
+const listChunksQuerySchema = z.object({
+  page: z.coerce.number().int().positive().default(1),
+  limit: z.coerce.number().int().positive().max(100).default(20),
+  embeddingStatus: z.enum(EMBEDDING_STATUSES).optional(),
+});
+
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -368,6 +386,153 @@ sourcesRouter.post(
       outcome: result.outcome,
       document: toLegalDocumentSummaryDTO(result.document),
       job: toIngestionJobDTO(result.job),
+    });
+  })
+);
+
+/**
+ * POST /api/sources/rebuild-embeddings
+ * Controlled corpus-wide re-indexing / embedding rebuild (FR-14) with rate-limit-safe batching.
+ * Registered before /:id routes so Express does not interpret "rebuild-embeddings" as a document ID.
+ */
+sourcesRouter.post(
+  '/rebuild-embeddings',
+  validateBody(indexDocumentBodySchema),
+  asyncHandler(async (req, res) => {
+    const body = req.body as z.infer<typeof indexDocumentBodySchema>;
+    const summary = await rebuildCorpusEmbeddings({
+      forceReembed: body.forceReembed,
+    });
+    res.status(200).json({ summary });
+  })
+);
+
+/**
+ * GET /api/sources/chunk-stats
+ * Lightweight per-document chunk count & embedding status aggregation for the Sources table.
+ */
+sourcesRouter.get(
+  '/chunk-stats',
+  asyncHandler(async (_req, res) => {
+    const chunks = await DocumentChunk.find({}).select(
+      'legalDocumentId embeddingStatus embeddingModel updatedAt'
+    );
+
+    const statsByDocumentId: Record<
+      string,
+      {
+        totalChunks: number;
+        indexedChunks: number;
+        pendingChunks: number;
+        failedChunks: number;
+        embeddingModel: string | null;
+        lastIndexedAt: string | null;
+      }
+    > = {};
+
+    for (const chunk of chunks) {
+      const docId = String(chunk.legalDocumentId);
+      const entry =
+        statsByDocumentId[docId] ??
+        (statsByDocumentId[docId] = {
+          totalChunks: 0,
+          indexedChunks: 0,
+          pendingChunks: 0,
+          failedChunks: 0,
+          embeddingModel: null,
+          lastIndexedAt: null,
+        });
+
+      entry.totalChunks += 1;
+      if (chunk.embeddingStatus === 'INDEXED') {
+        entry.indexedChunks += 1;
+        if (chunk.embeddingModel) entry.embeddingModel = chunk.embeddingModel;
+        const ts = chunk.updatedAt instanceof Date ? chunk.updatedAt.toISOString() : null;
+        if (ts && (!entry.lastIndexedAt || ts > entry.lastIndexedAt)) {
+          entry.lastIndexedAt = ts;
+        }
+      } else if (chunk.embeddingStatus === 'FAILED') {
+        entry.failedChunks += 1;
+      } else {
+        entry.pendingChunks += 1;
+      }
+    }
+
+    res.status(200).json({ statsByDocumentId });
+  })
+);
+
+/**
+ * POST /api/sources/:id/index
+ * Chunks, embeds (skipping unchanged chunks), and indexes a LegalDocument into MongoDB + Qdrant.
+ */
+sourcesRouter.post(
+  '/:id/index',
+  validateBody(indexDocumentBodySchema),
+  asyncHandler(async (req, res) => {
+    const id = String(req.params.id ?? '');
+    assertValidObjectId(id);
+
+    const body = req.body as z.infer<typeof indexDocumentBodySchema>;
+    const summary = await indexLegalDocument(id, {
+      forceReembed: body.forceReembed,
+    });
+
+    res.status(200).json({ summary });
+  })
+);
+
+/**
+ * GET /api/sources/:id/chunks
+ * Paginated inspection of generated DocumentChunk records and embedding status for a document.
+ */
+sourcesRouter.get(
+  '/:id/chunks',
+  asyncHandler(async (req, res) => {
+    const id = String(req.params.id ?? '');
+    assertValidObjectId(id);
+
+    const doc = await LegalDocument.findById(id).select('_id title');
+    if (!doc) {
+      throw new AppError(404, 'SOURCE_NOT_FOUND', 'Legal document not found.');
+    }
+
+    const query = parseZodPayload(listChunksQuerySchema, req.query);
+    const filter: Record<string, unknown> = {
+      legalDocumentId: new mongoose.Types.ObjectId(id),
+    };
+    if (query.embeddingStatus) {
+      filter.embeddingStatus = query.embeddingStatus;
+    }
+
+    const allChunks = await DocumentChunk.find(filter).sort({
+      provisionVersionId: 1,
+      chunkIndex: 1,
+    });
+
+    const total = allChunks.length;
+    const totalPages = Math.max(1, Math.ceil(total / query.limit));
+    const skip = (query.page - 1) * query.limit;
+    const slice = allChunks.slice(skip, skip + query.limit);
+
+    const counts = {
+      totalChunks: allChunks.length,
+      indexedCount: allChunks.filter((c) => c.embeddingStatus === 'INDEXED').length,
+      pendingCount: allChunks.filter((c) => c.embeddingStatus === 'PENDING').length,
+      failedCount: allChunks.filter((c) => c.embeddingStatus === 'FAILED').length,
+    };
+
+    res.status(200).json({
+      legalDocumentId: id,
+      documentTitle: doc.title,
+      counts,
+      chunks: slice.map(toDocumentChunkDTO),
+      pagination: {
+        page: query.page,
+        limit: query.limit,
+        total,
+        totalPages,
+      },
     });
   })
 );

@@ -1,8 +1,12 @@
 /**
  * Phase 2–6 service contracts.
- * Phase 2 implements ObjectStorageService and DocumentParserService;
- * VectorStore, Embedding, and LLM services remain interfaces until Phases 4–6.
+ * - Phase 2: ObjectStorageService, DocumentParserService
+ * - Phase 4: EmbeddingService, VectorStoreService, KeywordSearchService, RerankerService
+ * - Phase 5–6: LLMService
  */
+
+import type { DocumentChunkDTO } from '../../models/DocumentChunk.js';
+import type { LegalDocumentType, SourceTier } from '../../models/LegalDocument.js';
 
 export type StorageProvider = 'local' | 'supabase' | 'r2';
 
@@ -30,27 +34,81 @@ export interface ObjectStorageService {
   deleteObject(key: string): Promise<void>;
 }
 
-export interface VectorSearchFilter {
-  documentTypes?: string[];
-  actOrRulesNames?: string[];
-  effectiveOnOrBefore?: Date;
-  effectiveOnOrAfter?: Date;
+/**
+ * Shared legal + temporal metadata filter applied consistently across
+ * Qdrant vector search and BM25 keyword retrieval.
+ */
+export interface RetrievalFilters {
+  actOrRulesName?: string | null;
+  documentTypes?: LegalDocumentType[];
+  maxSourceTier?: SourceTier;
+  identifier?: string | null;
+  /** Target point-in-time date (YYYY-MM-DD or Date). */
+  targetDate?: Date | string | null;
+  /**
+   * When targetDate is provided, whether to also include chunks whose validity dates
+   * are unknown (null). Flagged as unverified-date rather than silently dropped.
+   */
+  includeUnknownDates?: boolean;
 }
 
-export interface VectorChunkPayload {
+export interface VectorPointPayload {
+  chunkId: string;
+  legalDocumentId: string;
+  provisionId: string | null;
+  provisionVersionId: string | null;
+  actOrRulesName: string | null;
+  documentType: LegalDocumentType;
+  sourceTier: SourceTier;
+  identifier: string | null;
+  validFromTs: number | null;
+  validUntilTs: number | null;
+  hasKnownValidityDates: boolean;
+  verificationStatus: string;
+  [key: string]: unknown;
+}
+
+export interface VectorPointRecord {
   id: string;
-  documentId: string;
-  provisionId?: string;
-  provisionVersionId?: string;
-  text: string;
-  score?: number;
-  metadata: Record<string, unknown>;
+  vector: number[];
+  payload: VectorPointPayload;
+}
+
+export interface VectorSearchHit {
+  pointId: string;
+  chunkId: string;
+  score: number;
+  payload: VectorPointPayload;
 }
 
 export interface VectorStoreService {
-  upsertChunks(chunks: VectorChunkPayload[], embeddings: number[][]): Promise<void>;
-  search(queryVector: number[], limit: number, filter?: VectorSearchFilter): Promise<VectorChunkPayload[]>;
-  deleteByDocument(documentId: string): Promise<void>;
+  readonly provider: 'qdrant' | 'memory';
+  ensureCollection(vectorSize: number): Promise<void>;
+  upsertPoints(points: VectorPointRecord[]): Promise<void>;
+  deleteByPointIds(pointIds: string[]): Promise<void>;
+  deleteByDocumentId(legalDocumentId: string): Promise<void>;
+  search(
+    queryVector: number[],
+    filters: RetrievalFilters | undefined,
+    limit: number
+  ): Promise<VectorSearchHit[]>;
+}
+
+export interface KeywordSearchHit {
+  chunkId: string;
+  chunk: DocumentChunkDTO;
+  score: number;
+  matchedTerms: string[];
+  exactIdentifierMatch: boolean;
+}
+
+export interface KeywordSearchService {
+  readonly provider: 'bm25_local' | 'atlas_search';
+  search(
+    query: string,
+    filters: RetrievalFilters | undefined,
+    limit: number
+  ): Promise<KeywordSearchHit[]>;
 }
 
 export interface LlmTokenUsage {
@@ -68,8 +126,46 @@ export interface LLMService {
   generateStructured<T>(prompt: string, schemaName: string): Promise<LlmGenerationResult<T>>;
 }
 
+export type EmbeddingTaskType = 'RETRIEVAL_DOCUMENT' | 'RETRIEVAL_QUERY';
+
+export interface EmbeddingBatchResult {
+  vectors: number[][];
+  model: string;
+  dimensions: number;
+  usage: LlmTokenUsage;
+}
+
 export interface EmbeddingService {
-  embedTexts(texts: string[]): Promise<{ vectors: number[][]; usage: LlmTokenUsage }>;
+  readonly provider: 'gemini' | 'mock';
+  readonly model: string;
+  readonly dimensions: number;
+  embedDocuments(texts: string[]): Promise<EmbeddingBatchResult>;
+  embedQuery(text: string): Promise<{ vector: number[]; model: string; dimensions: number; usage: LlmTokenUsage }>;
+}
+
+export interface RerankCandidateInput {
+  chunk: DocumentChunkDTO;
+  vectorScore: number | null;
+  bm25Score: number | null;
+  rrfScore: number;
+  sourceTierBoost: number;
+  exactIdentifierMatch: boolean;
+  matchSources: Array<'vector' | 'bm25' | 'identifier'>;
+}
+
+export interface RerankScoreOutput {
+  rerankScore: number;
+  finalScore: number;
+  reasons: string[];
+}
+
+export interface RerankerService {
+  readonly name: string;
+  rerank(
+    query: string,
+    candidates: RerankCandidateInput[],
+    filters?: RetrievalFilters
+  ): Promise<Map<string, RerankScoreOutput>>;
 }
 
 export interface ExtractedTextPage {

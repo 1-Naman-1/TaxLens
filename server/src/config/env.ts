@@ -61,6 +61,35 @@ const envSchema = z.object({
         .map((d) => d.trim().toLowerCase())
         .filter(Boolean)
     ),
+
+  // Phase 4: Embeddings, Qdrant vector store, keyword search & retrieval tuning
+  EMBEDDING_PROVIDER: z.enum(['gemini', 'mock']).default('gemini'),
+  GEMINI_API_KEY: z.string().trim().optional(),
+  GEMINI_EMBEDDING_MODEL: z.string().trim().min(1).default('gemini-embedding-001'),
+  GEMINI_EMBEDDING_DIMENSIONS: z.coerce.number().int().positive().max(3072).default(768),
+  GEMINI_EMBEDDING_BATCH_SIZE: z.coerce.number().int().positive().max(100).default(16),
+  GEMINI_EMBEDDING_BATCH_DELAY_MS: z.coerce.number().int().nonnegative().max(30000).default(250),
+  GEMINI_EMBEDDING_MAX_RETRIES: z.coerce.number().int().nonnegative().max(10).default(3),
+  GEMINI_EMBEDDING_TIMEOUT_MS: z.coerce.number().int().positive().max(120000).default(30000),
+
+  VECTOR_STORE_PROVIDER: z.enum(['qdrant', 'memory']).default('qdrant'),
+  QDRANT_URL: z.string().trim().optional(),
+  QDRANT_API_KEY: z.string().trim().optional(),
+  QDRANT_COLLECTION: z.string().trim().min(1).default('taxlens_chunks'),
+  QDRANT_TIMEOUT_MS: z.coerce.number().int().positive().max(60000).default(15000),
+
+  KEYWORD_SEARCH_PROVIDER: z.enum(['bm25_local', 'atlas_search']).default('bm25_local'),
+  ATLAS_SEARCH_INDEX_NAME: z.string().trim().min(1).default('document_chunks_search'),
+
+  CHUNK_TARGET_CHARS: z.coerce.number().int().min(300).max(6000).default(1500),
+  CHUNK_OVERLAP_CHARS: z.coerce.number().int().min(0).max(1000).default(180),
+
+  RETRIEVAL_RRF_K: z.coerce.number().int().positive().max(200).default(60),
+  RETRIEVAL_VECTOR_WEIGHT: z.coerce.number().positive().max(5).default(1.0),
+  RETRIEVAL_BM25_WEIGHT: z.coerce.number().positive().max(5).default(1.2),
+  RETRIEVAL_DEFAULT_TOP_K: z.coerce.number().int().positive().max(20).default(8),
+  RETRIEVAL_MAX_TOP_K: z.coerce.number().int().positive().max(50).default(20),
+  RETRIEVAL_MAX_CONTEXT_CHARS: z.coerce.number().int().min(1000).max(100000).default(16000),
 });
 
 export type EnvConfig = z.infer<typeof envSchema>;

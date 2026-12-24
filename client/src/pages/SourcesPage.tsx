@@ -5,6 +5,7 @@ import {
   Eye,
   GitBranch,
   Globe,
+  Layers,
   RefreshCw,
   Search,
   Upload,
@@ -14,6 +15,11 @@ import { Link } from 'react-router-dom';
 import { ApiClientError } from '../api/client';
 import { parseSourceDocument } from '../api/provisions';
 import {
+  fetchChunkStats,
+  indexSourceDocument,
+  rebuildAllEmbeddings,
+} from '../api/retrieval';
+import {
   fetchIngestionJobs,
   fetchSourceFromUrl,
   fetchSources,
@@ -21,6 +27,7 @@ import {
   uploadSourceFile,
 } from '../api/sources';
 import { EmptyState } from '../components/EmptyState';
+import { RetrievalInspector } from '../components/RetrievalInspector';
 import { SourceDetailDrawer } from '../components/SourceDetailDrawer';
 import {
   ExtractionStatusBadge,
@@ -28,6 +35,7 @@ import {
   SourceTierBadge,
   VerificationStatusBadge,
 } from '../components/StatusBadge';
+import type { DocumentChunkStats } from '../types/retrieval';
 import {
   DOCUMENT_TYPE_LABELS,
   type CorpusStats,
@@ -104,16 +112,22 @@ export function SourcesPage() {
   const [submitBanner, setSubmitBanner] = useState<string | null>(null);
 
   // Drawer & row actions
+  const [activeTab, setActiveTab] = useState<'corpus' | 'retrieval'>('corpus');
   const [inspectId, setInspectId] = useState<string | null>(null);
   const [reingestingId, setReingestingId] = useState<string | null>(null);
   const [parsingId, setParsingId] = useState<string | null>(null);
+  const [indexingId, setIndexingId] = useState<string | null>(null);
   const [parsedCountsByDoc, setParsedCountsByDoc] = useState<Record<string, number>>({});
+  const [chunkStatsByDoc, setChunkStatsByDoc] = useState<Record<string, DocumentChunkStats>>({});
+  const [rebuildDialogOpen, setRebuildDialogOpen] = useState(false);
+  const [rebuildForce, setRebuildForce] = useState(false);
+  const [rebuilding, setRebuilding] = useState(false);
 
   const loadCorpus = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
     try {
-      const [sourcesRes, jobsRes] = await Promise.all([
+      const [sourcesRes, jobsRes, chunkStatsRes] = await Promise.all([
         fetchSources({
           documentType: filterType,
           extractionStatus: filterExtraction,
@@ -121,10 +135,12 @@ export function SourcesPage() {
           search: searchTerm,
         }),
         fetchIngestionJobs({ limit: 15 }),
+        fetchChunkStats().catch(() => ({ statsByDocumentId: {} })),
       ]);
       setDocuments(sourcesRes.documents);
       setStats(sourcesRes.stats);
       setJobs(jobsRes.jobs);
+      setChunkStatsByDoc(chunkStatsRes.statsByDocumentId);
     } catch (err) {
       setLoadError(
         err instanceof ApiClientError ? err.message : 'Unable to load source corpus.'
@@ -274,6 +290,49 @@ export function SourcesPage() {
     }
   };
 
+  const handleRowIndex = async (doc: LegalDocumentSummary) => {
+    setIndexingId(doc.id);
+    setSubmitBanner(null);
+    setLoadError(null);
+    try {
+      const res = await indexSourceDocument(doc.id);
+      const { summary } = res;
+      setSubmitBanner(
+        `Indexed "${doc.title}" — ${summary.totalChunks} chunk(s): ${summary.newlyEmbedded} embedded, ${summary.skippedUnchanged} unchanged skipped, ${summary.deletedObsolete} obsolete removed (${summary.embeddingModel}, ${summary.durationMs}ms).`
+      );
+      await loadCorpus();
+    } catch (err) {
+      setLoadError(
+        err instanceof ApiClientError ? err.message : 'Indexing for retrieval failed.'
+      );
+      await loadCorpus();
+    } finally {
+      setIndexingId(null);
+    }
+  };
+
+  const handleConfirmRebuild = async () => {
+    setRebuilding(true);
+    setSubmitBanner(null);
+    setLoadError(null);
+    try {
+      const res = await rebuildAllEmbeddings({ forceReembed: rebuildForce });
+      const { summary } = res;
+      setSubmitBanner(
+        `Corpus rebuild complete — ${summary.documentsSucceeded}/${summary.documentsProcessed} documents indexed, ${summary.newlyEmbedded} embedded, ${summary.skippedUnchanged} skipped unchanged, ${summary.documentsFailed} failed (${summary.durationMs}ms).`
+      );
+      setRebuildDialogOpen(false);
+      setRebuildForce(false);
+      await loadCorpus();
+    } catch (err) {
+      setLoadError(
+        err instanceof ApiClientError ? err.message : 'Corpus embedding rebuild failed.'
+      );
+    } finally {
+      setRebuilding(false);
+    }
+  };
+
   return (
     <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 lg:px-8">
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E4E4E7] pb-4">
@@ -282,11 +341,11 @@ export function SourcesPage() {
             Sources &amp; Official Corpus
           </h1>
           <p className="mt-1 text-[13px] text-[#52525B]">
-            Traceable official Income Tax Department documents with SHA-256 provenance and text
-            extraction status.
+            Traceable official Income Tax Department documents with SHA-256 provenance, structured
+            chunking, and hybrid retrieval indexing.
           </p>
         </div>
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="rounded border border-[#E4E4E7] bg-[#FFFFFF] px-2.5 py-1 font-mono text-[11px] text-[#52525B]">
             {stats
               ? `${stats.totalDocuments} docs · ${stats.extractedCount} extracted · ${stats.needsReviewCount} review`
@@ -294,7 +353,16 @@ export function SourcesPage() {
           </span>
           <button
             type="button"
+            onClick={() => setRebuildDialogOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#E4E4E7] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#09090B] hover:bg-[#F4F4F5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900"
+          >
+            <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Rebuild Embeddings</span>
+          </button>
+          <button
+            type="button"
             onClick={() => {
+              setActiveTab('corpus');
               setIntakeOpen((prev) => !prev);
               setSubmitError(null);
             }}
@@ -306,6 +374,90 @@ export function SourcesPage() {
         </div>
       </header>
 
+      {/* Sub-navigation Tabs */}
+      <div className="mt-4 flex items-center gap-1 border-b border-[#E4E4E7]">
+        <button
+          type="button"
+          onClick={() => setActiveTab('corpus')}
+          className={[
+            'border-b-2 px-3 py-2 text-xs font-medium transition-colors',
+            activeTab === 'corpus'
+              ? 'border-[#18181B] text-[#09090B]'
+              : 'border-transparent text-[#52525B] hover:text-[#09090B]',
+          ].join(' ')}
+        >
+          Corpus Documents
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('retrieval')}
+          className={[
+            'inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors',
+            activeTab === 'retrieval'
+              ? 'border-[#18181B] text-[#09090B]'
+              : 'border-transparent text-[#52525B] hover:text-[#09090B]',
+          ].join(' ')}
+        >
+          <Search className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Retrieval Inspector</span>
+        </button>
+      </div>
+
+      {rebuildDialogOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="rebuild-dialog-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/30 p-4"
+        >
+          <div className="w-full max-w-md rounded-lg border border-[#E4E4E7] bg-[#FFFFFF] p-5">
+            <h2 id="rebuild-dialog-title" className="text-sm font-semibold text-[#09090B]">
+              Rebuild Corpus Embeddings
+            </h2>
+            <p className="mt-2 text-xs leading-relaxed text-[#52525B]">
+              Re-chunks and indexes all extracted documents sequentially to respect free-tier Gemini
+              rate limits. Unchanged chunks already indexed under the current embedding model are
+              skipped automatically unless forced.
+            </p>
+            <label className="mt-4 flex items-center gap-2 text-xs text-[#09090B]">
+              <input
+                type="checkbox"
+                checked={rebuildForce}
+                onChange={(e) => setRebuildForce(e.target.checked)}
+                className="rounded border-[#D4D4D8]"
+              />
+              <span>Force re-embed all chunks (consumes API quota)</span>
+            </label>
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={rebuilding}
+                onClick={() => {
+                  setRebuildDialogOpen(false);
+                  setRebuildForce(false);
+                }}
+                className="rounded-md border border-[#E4E4E7] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#09090B] hover:bg-[#F4F4F5]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={rebuilding}
+                onClick={() => void handleConfirmRebuild()}
+                className="rounded-md bg-[#18181B] px-3.5 py-1.5 text-xs font-medium text-[#FFFFFF] hover:bg-[#27272A] disabled:opacity-60"
+              >
+                {rebuilding ? 'Rebuilding...' : 'Start Rebuild'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'retrieval' ? (
+        <div className="mt-6">
+          <RetrievalInspector />
+        </div>
+      ) : (
       <div className="mt-6 space-y-6">
         {submitBanner && (
           <div className="rounded-md border border-[#E4E4E7] bg-[#FFFFFF] px-4 py-3 font-mono text-xs text-[#09090B]">
@@ -697,13 +849,16 @@ export function SourcesPage() {
                   <th className="px-4 py-2.5">Source Tier</th>
                   <th className="px-4 py-2.5">Extraction</th>
                   <th className="px-4 py-2.5">Verification</th>
+                  <th className="px-4 py-2.5">Retrieval Index</th>
                   <th className="px-4 py-2.5">SHA-256</th>
                   <th className="px-4 py-2.5">Retrieved / Verified</th>
                   <th className="px-4 py-2.5 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E4E4E7]">
-                {documents.map((doc) => (
+                {documents.map((doc) => {
+                  const cStats = chunkStatsByDoc[doc.id];
+                  return (
                   <tr key={doc.id} className="hover:bg-[#FAFAFA]">
                     <td className="max-w-xs px-4 py-3">
                       <div className="font-medium text-[#09090B]">{doc.title}</div>
@@ -720,6 +875,23 @@ export function SourcesPage() {
                     </td>
                     <td className="whitespace-nowrap px-4 py-3">
                       <VerificationStatusBadge status={doc.verificationStatus} />
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 font-mono text-[11px]">
+                      {!cStats || cStats.totalChunks === 0 ? (
+                        <span className="text-[#71717A]">Not indexed</span>
+                      ) : cStats.failedChunks > 0 ? (
+                        <span className="rounded border border-[#FCA5A5] bg-[#FEF2F2] px-1.5 py-0.5 text-[#991B1B]">
+                          {cStats.indexedChunks}/{cStats.totalChunks} ({cStats.failedChunks} failed)
+                        </span>
+                      ) : cStats.pendingChunks > 0 ? (
+                        <span className="rounded border border-[#EAB308]/35 bg-[#FEFCE8] px-1.5 py-0.5 text-[#854D0E]">
+                          {cStats.indexedChunks}/{cStats.totalChunks} pending
+                        </span>
+                      ) : (
+                        <span className="rounded border border-[#D4D4D8] bg-[#FFFFFF] px-1.5 py-0.5 text-[#09090B]">
+                          {cStats.indexedChunks} chunks
+                        </span>
+                      )}
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#52525B]">
                       {doc.contentHash.slice(0, 12)}
@@ -743,24 +915,42 @@ export function SourcesPage() {
                         </button>
                         {(doc.extractionStatus === 'EXTRACTED' ||
                           doc.extractionStatus === 'NEEDS_REVIEW') && (
-                          <button
-                            type="button"
-                            disabled={parsingId === doc.id}
-                            onClick={() => void handleRowParse(doc)}
-                            className="inline-flex items-center gap-1 rounded border border-[#18181B]/25 bg-[#18181B] px-2 py-1 text-[11px] font-medium text-[#FFFFFF] hover:bg-[#27272A] disabled:opacity-50"
-                          >
-                            <GitBranch
-                              className={`h-3 w-3 ${parsingId === doc.id ? 'animate-pulse' : ''}`}
-                              aria-hidden="true"
-                            />
-                            <span>
-                              {parsingId === doc.id
-                                ? 'Parsing...'
-                                : parsedCountsByDoc[doc.id] !== undefined
-                                  ? `Re-parse (${parsedCountsByDoc[doc.id]})`
-                                  : 'Parse Provisions'}
-                            </span>
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              disabled={parsingId === doc.id}
+                              onClick={() => void handleRowParse(doc)}
+                              className="inline-flex items-center gap-1 rounded border border-[#18181B]/25 bg-[#18181B] px-2 py-1 text-[11px] font-medium text-[#FFFFFF] hover:bg-[#27272A] disabled:opacity-50"
+                            >
+                              <GitBranch
+                                className={`h-3 w-3 ${parsingId === doc.id ? 'animate-pulse' : ''}`}
+                                aria-hidden="true"
+                              />
+                              <span>
+                                {parsingId === doc.id
+                                  ? 'Parsing...'
+                                  : parsedCountsByDoc[doc.id] !== undefined
+                                    ? `Re-parse (${parsedCountsByDoc[doc.id]})`
+                                    : 'Parse Provisions'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={indexingId === doc.id}
+                              onClick={() => void handleRowIndex(doc)}
+                              className="inline-flex items-center gap-1 rounded border border-[#D4D4D8] bg-[#FFFFFF] px-2 py-1 text-[11px] font-medium text-[#09090B] hover:bg-[#F4F4F5] disabled:opacity-50"
+                            >
+                              <Layers
+                                className={`h-3 w-3 ${indexingId === doc.id ? 'animate-pulse' : ''}`}
+                                aria-hidden="true"
+                              />
+                              <span>
+                                {indexingId === doc.id
+                                  ? 'Indexing...'
+                                  : 'Index for Retrieval'}
+                              </span>
+                            </button>
+                          </>
                         )}
                         <Link
                           to={`/provisions?documentId=${encodeURIComponent(doc.id)}`}
@@ -783,7 +973,8 @@ export function SourcesPage() {
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -871,6 +1062,7 @@ export function SourcesPage() {
           </ul>
         </section>
       </div>
+      )}
 
       <SourceDetailDrawer
         sourceId={inspectId}
