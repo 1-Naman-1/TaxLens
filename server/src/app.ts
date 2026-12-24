@@ -10,6 +10,7 @@ import { requireAuth } from './middleware/requireAuth.js';
 import { authRouter } from './routes/auth.js';
 import { healthRouter } from './routes/health.js';
 import { ingestionJobsRouter } from './routes/ingestionJobs.js';
+import { provisionsRouter } from './routes/provisions.js';
 import { sourcesRouter } from './routes/sources.js';
 import { AppError } from './utils/errors.js';
 
@@ -65,9 +66,10 @@ export function createApp(): Express {
   // Guard any other /api/* paths by default so unauthenticated routes cannot slip in
   app.use('/api', requireAuth);
 
-  // Protected Phase 2 routes
+  // Protected Phase 2 & Phase 3 routes
   app.use('/api/sources', sourcesRouter);
   app.use('/api/ingestion-jobs', ingestionJobsRouter);
+  app.use('/api/provisions', provisionsRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

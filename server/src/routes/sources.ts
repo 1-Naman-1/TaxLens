@@ -18,7 +18,9 @@ import {
   type SupportedMimeType,
 } from '../models/LegalDocument.js';
 import { IngestionPipeline } from '../services/ingestion/index.js';
+import { parseLegalDocumentStructure } from '../services/parsing/index.js';
 import { createStorageService } from '../services/storage/index.js';
+import { persistParsedDocumentProvisions } from '../services/versioning/index.js';
 import { AppError, asyncHandler } from '../utils/errors.js';
 
 export const sourcesRouter = Router();
@@ -172,6 +174,30 @@ const detailQuerySchema = z.object({
   page: z.coerce.number().int().positive().default(1),
   limit: z.coerce.number().int().positive().max(20).default(5),
 });
+
+const parseDocumentBodySchema = z
+  .object({
+    validFrom: nullableDateField.optional(),
+    validUntil: nullableDateField.optional(),
+    versionIdentifier: nullableStringField.optional(),
+    closePriorVersion: z.boolean().optional().default(false),
+    amendmentSourceRef: z
+      .object({
+        amendmentActOrNotification: nullableStringField.optional(),
+        officialUrl: nullableUrlField.optional(),
+        sourceDocumentId: z
+          .union([z.string(), z.null(), z.undefined()])
+          .transform((val) => (val && val.trim() ? val.trim() : null))
+          .refine((val) => val === null || mongoose.isValidObjectId(val), {
+            message: 'amendmentSourceRef.sourceDocumentId must be a valid ObjectId.',
+          })
+          .optional(),
+        effectiveDateNote: nullableStringField.optional(),
+      })
+      .nullable()
+      .optional(),
+  })
+  .default({});
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -539,5 +565,51 @@ sourcesRouter.get(
     res.setHeader('Content-Disposition', `inline; filename="${safeDownloadName}"`);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.status(200).send(buffer);
+  })
+);
+
+/**
+ * POST /api/sources/:id/parse
+ * Deterministically parses an ingested LegalDocument into structured Provision and ProvisionVersion trees.
+ */
+sourcesRouter.post(
+  '/:id/parse',
+  validateBody(parseDocumentBodySchema),
+  asyncHandler(async (req, res) => {
+    const id = String(req.params.id ?? '');
+    assertValidObjectId(id);
+
+    const doc = await LegalDocument.findById(id);
+    if (!doc) {
+      throw new AppError(404, 'SOURCE_NOT_FOUND', 'Legal document not found.');
+    }
+
+    if (doc.extractionStatus === 'FAILED' || !doc.extractedText || doc.extractedText.length === 0) {
+      throw new AppError(
+        400,
+        'NO_EXTRACTED_TEXT',
+        'Document has no extracted text available to parse. Run extraction or upload a readable file first.'
+      );
+    }
+
+    const body = req.body as z.infer<typeof parseDocumentBodySchema>;
+    const parseOutput = parseLegalDocumentStructure({
+      documentType: doc.documentType,
+      sourceTier: doc.sourceTier,
+      title: doc.title,
+      actOrRulesName: doc.actOrRulesName,
+      contentHash: doc.contentHash,
+      extractedText: doc.extractedText,
+    });
+
+    const summary = await persistParsedDocumentProvisions(doc, parseOutput, {
+      validFrom: body.validFrom,
+      validUntil: body.validUntil,
+      versionIdentifier: body.versionIdentifier,
+      closePriorVersion: body.closePriorVersion,
+      amendmentSourceRef: body.amendmentSourceRef,
+    });
+
+    res.status(200).json({ summary });
   })
 );

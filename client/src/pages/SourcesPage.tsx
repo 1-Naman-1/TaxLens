@@ -3,13 +3,16 @@ import {
   BookOpen,
   Database,
   Eye,
+  GitBranch,
   Globe,
   RefreshCw,
   Search,
   Upload,
 } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { ApiClientError } from '../api/client';
+import { parseSourceDocument } from '../api/provisions';
 import {
   fetchIngestionJobs,
   fetchSourceFromUrl,
@@ -103,6 +106,8 @@ export function SourcesPage() {
   // Drawer & row actions
   const [inspectId, setInspectId] = useState<string | null>(null);
   const [reingestingId, setReingestingId] = useState<string | null>(null);
+  const [parsingId, setParsingId] = useState<string | null>(null);
+  const [parsedCountsByDoc, setParsedCountsByDoc] = useState<Record<string, number>>({});
 
   const loadCorpus = useCallback(async () => {
     setLoading(true);
@@ -247,6 +252,25 @@ export function SourcesPage() {
       setLoadError(err instanceof ApiClientError ? err.message : 'Re-ingestion failed.');
     } finally {
       setReingestingId(null);
+    }
+  };
+
+  const handleRowParse = async (doc: LegalDocumentSummary) => {
+    setParsingId(doc.id);
+    setSubmitBanner(null);
+    setLoadError(null);
+    try {
+      const res = await parseSourceDocument(doc.id);
+      const { summary } = res;
+      const totalTouched = summary.provisionsCreated + summary.provisionsMatched;
+      setParsedCountsByDoc((prev) => ({ ...prev, [doc.id]: totalTouched }));
+      setSubmitBanner(
+        `Parsed "${doc.title}" — ${summary.provisionsCreated} created, ${summary.provisionsMatched} matched, ${summary.versionsCreated} version(s) added, ${summary.unchangedSkipped} unchanged skipped (${summary.overallConfidence} confidence).`
+      );
+    } catch (err) {
+      setLoadError(err instanceof ApiClientError ? err.message : 'Provision parsing failed.');
+    } finally {
+      setParsingId(null);
     }
   };
 
@@ -708,7 +732,7 @@ export function SourcesPage() {
                       </div>
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 text-right">
-                      <div className="inline-flex items-center gap-1.5">
+                      <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                         <button
                           type="button"
                           onClick={() => setInspectId(doc.id)}
@@ -717,6 +741,33 @@ export function SourcesPage() {
                           <Eye className="h-3 w-3" aria-hidden="true" />
                           <span>Inspect</span>
                         </button>
+                        {(doc.extractionStatus === 'EXTRACTED' ||
+                          doc.extractionStatus === 'NEEDS_REVIEW') && (
+                          <button
+                            type="button"
+                            disabled={parsingId === doc.id}
+                            onClick={() => void handleRowParse(doc)}
+                            className="inline-flex items-center gap-1 rounded border border-[#18181B]/25 bg-[#18181B] px-2 py-1 text-[11px] font-medium text-[#FFFFFF] hover:bg-[#27272A] disabled:opacity-50"
+                          >
+                            <GitBranch
+                              className={`h-3 w-3 ${parsingId === doc.id ? 'animate-pulse' : ''}`}
+                              aria-hidden="true"
+                            />
+                            <span>
+                              {parsingId === doc.id
+                                ? 'Parsing...'
+                                : parsedCountsByDoc[doc.id] !== undefined
+                                  ? `Re-parse (${parsedCountsByDoc[doc.id]})`
+                                  : 'Parse Provisions'}
+                            </span>
+                          </button>
+                        )}
+                        <Link
+                          to={`/provisions?documentId=${encodeURIComponent(doc.id)}`}
+                          className="inline-flex items-center gap-1 rounded border border-[#E4E4E7] bg-[#F4F4F5] px-2 py-1 text-[11px] font-medium text-[#09090B] hover:bg-[#E4E4E7]"
+                        >
+                          <span>Provisions</span>
+                        </Link>
                         <button
                           type="button"
                           disabled={reingestingId === doc.id}

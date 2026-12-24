@@ -4,18 +4,22 @@ import {
   ChevronRight,
   ExternalLink,
   FileDown,
+  GitBranch,
   RefreshCw,
   Upload,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { ApiClientError } from '../api/client';
+import { parseSourceDocument } from '../api/provisions';
 import {
   fetchSourceDetail,
   getOriginalSourceUrl,
   reingestSource,
   reviewSource,
 } from '../api/sources';
+import type { ParseDocumentSummary } from '../types/provisions';
 import type {
   SourceDetailResponse,
   VerificationStatus,
@@ -77,6 +81,16 @@ export function SourceDetailDrawer({ sourceId, onClose, onUpdated }: SourceDetai
   const [reingestNote, setReingestNote] = useState<string | null>(null);
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Parse Provisions state
+  const [parsePanelOpen, setParsePanelOpen] = useState(false);
+  const [parseValidFrom, setParseValidFrom] = useState('');
+  const [parseValidUntil, setParseValidUntil] = useState('');
+  const [parseVersionId, setParseVersionId] = useState('');
+  const [parseAmendmentAct, setParseAmendmentAct] = useState('');
+  const [parseClosePrior, setParseClosePrior] = useState(false);
+  const [parsing, setParsing] = useState(false);
+  const [parseSummary, setParseSummary] = useState<ParseDocumentSummary | null>(null);
+
   const loadDetail = useCallback(async (id: string, targetPage: number) => {
     setLoading(true);
     setError(null);
@@ -110,6 +124,8 @@ export function SourceDetailDrawer({ sourceId, onClose, onUpdated }: SourceDetai
     setPage(1);
     setReviewMessage(null);
     setReingestNote(null);
+    setParseSummary(null);
+    setParsePanelOpen(false);
     void loadDetail(sourceId, 1);
   }, [sourceId, loadDetail]);
 
@@ -167,6 +183,35 @@ export function SourceDetailDrawer({ sourceId, onClose, onUpdated }: SourceDetai
       if (replaceInputRef.current) {
         replaceInputRef.current.value = '';
       }
+    }
+  };
+
+  const handleParseProvisions = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!sourceId) return;
+    setParsing(true);
+    setError(null);
+    setParseSummary(null);
+    try {
+      const res = await parseSourceDocument(sourceId, {
+        validFrom: parseValidFrom || null,
+        validUntil: parseValidUntil || null,
+        versionIdentifier: parseVersionId.trim() || null,
+        closePriorVersion: parseClosePrior,
+        amendmentSourceRef: parseAmendmentAct.trim()
+          ? {
+              amendmentActOrNotification: parseAmendmentAct.trim(),
+              officialUrl: doc?.officialUrl ?? null,
+              sourceDocumentId: sourceId,
+            }
+          : undefined,
+      });
+      setParseSummary(res.summary);
+      onUpdated();
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : 'Provision parsing failed.');
+    } finally {
+      setParsing(false);
     }
   };
 
@@ -305,7 +350,141 @@ export function SourceDetailDrawer({ sourceId, onClose, onUpdated }: SourceDetai
                     }}
                   />
                 </label>
+
+                {(doc.extractionStatus === 'EXTRACTED' ||
+                  doc.extractionStatus === 'NEEDS_REVIEW') && (
+                  <button
+                    type="button"
+                    onClick={() => setParsePanelOpen((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[#18181B]/25 bg-[#F4F4F5] px-3 py-1.5 text-xs font-medium text-[#09090B] hover:bg-[#E4E4E7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900"
+                  >
+                    <GitBranch className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{parsePanelOpen ? 'Hide Parse Options' : 'Parse Provisions'}</span>
+                  </button>
+                )}
+
+                <Link
+                  to={`/provisions?documentId=${encodeURIComponent(doc.id)}`}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-[#E4E4E7] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#09090B] hover:bg-[#F4F4F5]"
+                >
+                  <span>Inspect Parsed Provisions</span>
+                </Link>
               </div>
+
+              {parsePanelOpen && (
+                <form
+                  onSubmit={(e) => void handleParseProvisions(e)}
+                  className="rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] p-4 space-y-3"
+                >
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-semibold text-[#09090B]">
+                      Deterministic Provision Parsing Options
+                    </h3>
+                    <span className="font-mono text-[11px] text-[#71717A]">
+                      Leave dates blank if unknown (null)
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="block text-xs font-medium text-[#09090B]">
+                        Effective From (validFrom)
+                      </label>
+                      <input
+                        type="date"
+                        value={parseValidFrom}
+                        onChange={(e) => setParseValidFrom(e.target.value)}
+                        className="mt-1 block w-full rounded-md border border-[#D4D4D8] bg-[#FFFFFF] px-2.5 py-1.5 font-mono text-xs text-[#09090B]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#09090B]">
+                        Effective Until (validUntil)
+                      </label>
+                      <input
+                        type="date"
+                        value={parseValidUntil}
+                        onChange={(e) => setParseValidUntil(e.target.value)}
+                        className="mt-1 block w-full rounded-md border border-[#D4D4D8] bg-[#FFFFFF] px-2.5 py-1.5 font-mono text-xs text-[#09090B]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#09090B]">
+                        Version Identifier (optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={parseVersionId}
+                        onChange={(e) => setParseVersionId(e.target.value)}
+                        placeholder="e.g. FA-2023-w.e.f-2023-04-01"
+                        className="mt-1 block w-full rounded-md border border-[#D4D4D8] bg-[#FFFFFF] px-2.5 py-1.5 font-mono text-xs text-[#09090B]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#09090B]">
+                        Amendment Source Reference (optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={parseAmendmentAct}
+                        onChange={(e) => setParseAmendmentAct(e.target.value)}
+                        placeholder="e.g. Finance Act, 2023"
+                        className="mt-1 block w-full rounded-md border border-[#D4D4D8] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#09090B]"
+                      />
+                    </div>
+                  </div>
+                  <label className="flex items-center gap-2 text-xs text-[#52525B]">
+                    <input
+                      type="checkbox"
+                      checked={parseClosePrior}
+                      onChange={(e) => setParseClosePrior(e.target.checked)}
+                      className="rounded border-[#D4D4D8]"
+                    />
+                    <span>
+                      Close prior unclosed version&apos;s validUntil to 1 day before verified validFrom
+                      (requires validFrom above)
+                    </span>
+                  </label>
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={parsing}
+                      className="rounded-md bg-[#18181B] px-3 py-1.5 text-xs font-medium text-[#FFFFFF] hover:bg-[#27272A] disabled:opacity-60"
+                    >
+                      {parsing ? 'Parsing Document...' : 'Run Deterministic Parser'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {parseSummary && (
+                <div className="rounded-md border border-[#E4E4E7] bg-[#FFFFFF] p-3.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-[#09090B]">
+                      Parsed {parseSummary.provisionsCreated + parseSummary.provisionsMatched}{' '}
+                      provisions
+                    </span>
+                    <Link
+                      to={`/provisions?documentId=${encodeURIComponent(doc.id)}`}
+                      className="font-mono text-[11px] font-medium text-[#09090B] underline"
+                    >
+                      Open in Provision Explorer →
+                    </Link>
+                  </div>
+                  <p className="mt-1 font-mono text-[11px] text-[#52525B]">
+                    created={parseSummary.provisionsCreated} · matched=
+                    {parseSummary.provisionsMatched} · newVersions={parseSummary.versionsCreated} ·
+                    unchangedSkipped={parseSummary.unchangedSkipped} · confidence=
+                    {parseSummary.overallConfidence}
+                  </p>
+                  {parseSummary.warnings.length > 0 && (
+                    <ul className="mt-2 list-disc space-y-0.5 pl-4 text-[11px] text-[#854D0E]">
+                      {parseSummary.warnings.map((w, i) => (
+                        <li key={i}>{w}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
 
               {/* Provenance Metadata */}
               <section aria-labelledby="provenance-meta-heading">

@@ -5,6 +5,9 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { DashboardPage } from './pages/DashboardPage';
 import { HistoryPage } from './pages/HistoryPage';
 import { LoginPage } from './pages/LoginPage';
+import { ProvisionComparePage } from './pages/ProvisionComparePage';
+import { ProvisionDetailPage } from './pages/ProvisionDetailPage';
+import { ProvisionsPage } from './pages/ProvisionsPage';
 import { ResearchWorkspacePage } from './pages/ResearchWorkspacePage';
 import { SettingsPage } from './pages/SettingsPage';
 import { SourcesPage } from './pages/SourcesPage';
@@ -90,6 +93,30 @@ export function App() {
             element={
               <RequireAuth>
                 <SourcesPage />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/provisions"
+            element={
+              <RequireAuth>
+                <ProvisionsPage />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/provisions/:id"
+            element={
+              <RequireAuth>
+                <ProvisionDetailPage />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/provisions/:id/compare"
+            element={
+              <RequireAuth>
+                <ProvisionComparePage />
               </RequireAuth>
             }
           />

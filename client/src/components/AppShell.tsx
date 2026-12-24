@@ -6,6 +6,7 @@ import {
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
+  Scale,
   Search,
   Settings,
   X,
@@ -27,6 +28,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/research', label: 'New Research', icon: Search },
   { to: '/history', label: 'Research History', icon: History },
   { to: '/sources', label: 'Sources / Corpus', icon: BookOpen },
+  { to: '/provisions', label: 'Provisions', icon: Scale },
   { to: '/settings', label: 'Settings', icon: Settings },
 ];
 
