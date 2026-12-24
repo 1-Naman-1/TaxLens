@@ -1,6 +1,15 @@
 import 'dotenv/config';
 import { z } from 'zod';
 
+const DEFAULT_ALLOWED_SOURCE_DOMAINS = [
+  'incometaxindia.gov.in',
+  'indiacode.nic.in',
+  'egazette.gov.in',
+  'cbdt.gov.in',
+  'finmin.nic.in',
+  'incometax.gov.in',
+].join(',');
+
 const envSchema = z.object({
   PORT: z.coerce.number().int().positive().default(4000),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -23,6 +32,35 @@ const envSchema = z.object({
     .default('false')
     .transform((val) => val === 'true'),
   COOKIE_SAME_SITE: z.enum(['lax', 'strict', 'none']).default('lax'),
+
+  // Phase 2: Pluggable document storage & ingestion settings
+  STORAGE_PROVIDER: z.enum(['local', 'supabase', 'r2']).default('local'),
+  STORAGE_LOCAL_DIR: z.string().trim().optional(),
+
+  // Cloudflare R2 (S3-compatible)
+  R2_ACCOUNT_ID: z.string().trim().optional(),
+  R2_ENDPOINT: z.string().trim().optional(),
+  R2_ACCESS_KEY_ID: z.string().trim().optional(),
+  R2_SECRET_ACCESS_KEY: z.string().trim().optional(),
+  R2_BUCKET: z.string().trim().optional(),
+
+  // Supabase Storage (no-card free-tier alternative)
+  SUPABASE_URL: z.string().trim().optional(),
+  SUPABASE_SERVICE_ROLE_KEY: z.string().trim().optional(),
+  SUPABASE_STORAGE_BUCKET: z.string().trim().optional(),
+
+  // Ingestion limits & domain allowlist
+  MAX_INGEST_FILE_SIZE_MB: z.coerce.number().int().positive().max(100).default(25),
+  ALLOWED_SOURCE_DOMAINS: z
+    .string()
+    .trim()
+    .default(DEFAULT_ALLOWED_SOURCE_DOMAINS)
+    .transform((val) =>
+      val
+        .split(',')
+        .map((d) => d.trim().toLowerCase())
+        .filter(Boolean)
+    ),
 });
 
 export type EnvConfig = z.infer<typeof envSchema>;

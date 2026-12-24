@@ -1,5 +1,5 @@
 const RAW_BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '';
-const API_BASE_URL = RAW_BASE_URL.replace(/\/+$/, '');
+export const API_BASE_URL = RAW_BASE_URL.replace(/\/+$/, '');
 
 export interface ApiErrorPayload {
   error?: {
@@ -27,7 +27,7 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
   const url = `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
 
   const headers = new Headers(init.headers);
-  if (init.body !== undefined && !headers.has('Content-Type')) {
+  if (init.body !== undefined && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 

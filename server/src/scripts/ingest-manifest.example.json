@@ -1,0 +1,42 @@
+{
+  "_comment": "Example manifest only — replace filePath entries with real official PDF/HTML files downloaded from incometaxindia.gov.in or indiacode.nic.in. Leave unknown dates as null.",
+  "sources": [
+    {
+      "filePath": "./sample-official-files/income-tax-act-1961.pdf",
+      "title": "The Income-tax Act, 1961 (As amended)",
+      "documentType": "STATUTE",
+      "issuingAuthority": "Parliament of India",
+      "actOrRulesName": "Income-tax Act, 1961",
+      "officialUrl": "https://www.indiacode.nic.in/handle/123456789/2435",
+      "publicationDate": null,
+      "commencementDate": "1962-04-01",
+      "effectiveFrom": "1962-04-01",
+      "effectiveUntil": null,
+      "applicablePeriods": {
+        "financialYears": ["FY 2024-25", "FY 2025-26"],
+        "assessmentYears": ["AY 2025-26", "AY 2026-27"],
+        "taxYears": []
+      },
+      "amendmentInfo": "Consolidated text — verify latest Finance Act amendments before relying"
+    },
+    {
+      "filePath": "./sample-official-files/cbdt-circular-example.pdf",
+      "title": "CBDT Circular (Replace with real official circular title)",
+      "documentType": "NOTIFICATION_CIRCULAR",
+      "legalStatusNote": "Departmental circular binding on tax authorities; verify statutory alignment",
+      "issuingAuthority": "CBDT",
+      "actOrRulesName": "Income-tax Act, 1961",
+      "officialUrl": "https://incometaxindia.gov.in/Pages/communications/circulars.aspx",
+      "publicationDate": null,
+      "commencementDate": null,
+      "effectiveFrom": null,
+      "effectiveUntil": null,
+      "applicablePeriods": {
+        "financialYears": [],
+        "assessmentYears": [],
+        "taxYears": []
+      },
+      "amendmentInfo": null
+    }
+  ]
+}

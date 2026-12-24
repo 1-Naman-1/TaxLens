@@ -3,3 +3,4 @@ dist/
 .env
 .env.local
 PRD.md
+server/storage/

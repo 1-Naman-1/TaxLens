@@ -1,18 +1,32 @@
 /**
- * Phase 2–6 service contracts (interfaces only in Phase 1).
- * Concrete providers (Cloudflare R2, Qdrant, Gemini, PDF/HTML parsers) are wired in later milestones.
+ * Phase 2–6 service contracts.
+ * Phase 2 implements ObjectStorageService and DocumentParserService;
+ * VectorStore, Embedding, and LLM services remain interfaces until Phases 4–6.
  */
 
-export interface StoredObjectMetadata {
+export type StorageProvider = 'local' | 'supabase' | 'r2';
+
+export interface StorageRef {
+  provider: StorageProvider;
+  bucketOrPath: string;
   key: string;
+}
+
+export interface StoredObjectMetadata {
+  provider: StorageProvider;
+  bucketOrPath: string;
+  key: string;
+  storageRef: StorageRef;
   contentType: string;
   sizeBytes: number;
   sha256: string;
 }
 
 export interface ObjectStorageService {
+  readonly provider: StorageProvider;
   putObject(key: string, body: Buffer, contentType: string): Promise<StoredObjectMetadata>;
   getObject(key: string): Promise<Buffer>;
+  exists(key: string): Promise<boolean>;
   deleteObject(key: string): Promise<void>;
 }
 
@@ -58,10 +72,19 @@ export interface EmbeddingService {
   embedTexts(texts: string[]): Promise<{ vectors: number[][]; usage: LlmTokenUsage }>;
 }
 
+export interface ExtractedTextPage {
+  pageNumber?: number;
+  text: string;
+}
+
 export interface ExtractedDocumentContent {
+  pages: ExtractedTextPage[];
   plainText: string;
-  sections: Array<{ number: string; heading: string; text: string }>;
+  pageCount?: number;
+  charCount: number;
+  extractorVersion: string;
   warnings: string[];
+  needsReview: boolean;
 }
 
 export interface DocumentParserService {

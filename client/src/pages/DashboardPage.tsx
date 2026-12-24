@@ -1,11 +1,34 @@
 import { ArrowRight, BookOpen, Database, History, Info } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { fetchSources } from '../api/sources';
 import { EmptyState } from '../components/EmptyState';
+import type { CorpusStats } from '../types/sources';
 
 export function DashboardPage() {
   const [draftQuery, setDraftQuery] = useState('');
+  const [corpusStats, setCorpusStats] = useState<CorpusStats | null>(null);
+  const [corpusError, setCorpusError] = useState<string | null>(null);
   const navigate = useNavigate();
+
+  useEffect(() => {
+    let active = true;
+    fetchSources()
+      .then((res) => {
+        if (active) {
+          setCorpusStats(res.stats);
+          setCorpusError(null);
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setCorpusError(err instanceof Error ? err.message : 'Unable to fetch corpus status.');
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleStartResearch = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -28,7 +51,7 @@ export function DashboardPage() {
             </p>
           </div>
           <span className="rounded border border-[#E4E4E7] bg-[#FFFFFF] px-2 py-1 font-mono text-[11px] text-[#52525B]">
-            Phase 1 · Shell
+            Phase 2 · Corpus
           </span>
         </div>
       </header>
@@ -78,7 +101,7 @@ export function DashboardPage() {
         </div>
       </section>
 
-      {/* Two-Column Empty-State Panels */}
+      {/* Two-Column Summary Panels */}
       <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
         <section aria-labelledby="recent-research-heading" className="flex flex-col">
           <div className="mb-2.5 flex items-center justify-between">
@@ -117,7 +140,7 @@ export function DashboardPage() {
               to="/sources"
               className="text-xs font-medium text-[#52525B] hover:text-[#09090B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900"
             >
-              Inspect corpus
+              Manage corpus
             </Link>
           </div>
           <div className="rounded-lg border border-[#E4E4E7] bg-[#FFFFFF] p-5">
@@ -125,24 +148,62 @@ export function DashboardPage() {
               <div className="flex items-center gap-2">
                 <Database className="h-4 w-4 text-[#71717A]" aria-hidden="true" />
                 <span className="text-sm font-semibold text-[#09090B]">
-                  No documents ingested yet
+                  {corpusStats
+                    ? corpusStats.totalDocuments === 0
+                      ? 'No documents ingested yet'
+                      : `${corpusStats.totalDocuments} official source document${
+                          corpusStats.totalDocuments === 1 ? '' : 's'
+                        }`
+                    : 'Loading corpus status...'}
                 </span>
               </div>
               <span className="rounded border border-[#E4E4E7] bg-[#F4F4F5] px-2 py-0.5 font-mono text-[11px] text-[#52525B]">
-                0 indexed
+                {corpusStats ? `${corpusStats.extractedCount} extracted` : '—'}
               </span>
             </div>
-            <p className="mt-3 text-[13px] leading-relaxed text-[#52525B]">
-              The official corpus is empty in Phase 1. No synthetic or hardcoded legal provisions
-              are loaded. Official Income Tax Department materials (Acts, Rules, Finance Acts,
-              CBDT circulars, and notifications) will be ingested with provenance hashes in Phases
-              2–4.
-            </p>
-            <div className="mt-4 flex items-center gap-3 text-xs text-[#71717A]">
+
+            {corpusError ? (
+              <p className="mt-3 text-xs text-[#991B1B]">{corpusError}</p>
+            ) : corpusStats ? (
+              <dl className="mt-4 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
+                <div className="rounded border border-[#E4E4E7] bg-[#FAFAFA] p-2.5">
+                  <dt className="text-[11px] text-[#71717A]">Total Docs</dt>
+                  <dd className="mt-1 font-mono text-base font-semibold text-[#09090B]">
+                    {corpusStats.totalDocuments}
+                  </dd>
+                </div>
+                <div className="rounded border border-[#E4E4E7] bg-[#FAFAFA] p-2.5">
+                  <dt className="text-[11px] text-[#71717A]">Extracted</dt>
+                  <dd className="mt-1 font-mono text-base font-semibold text-[#09090B]">
+                    {corpusStats.extractedCount}
+                  </dd>
+                </div>
+                <div className="rounded border border-[#E4E4E7] bg-[#FEFCE8] p-2.5">
+                  <dt className="text-[11px] text-[#854D0E]">Needs Review</dt>
+                  <dd className="mt-1 font-mono text-base font-semibold text-[#854D0E]">
+                    {corpusStats.needsReviewCount}
+                  </dd>
+                </div>
+                <div className="rounded border border-[#FCA5A5] bg-[#FEF2F2] p-2.5">
+                  <dt className="text-[11px] text-[#991B1B]">Failed Jobs</dt>
+                  <dd className="mt-1 font-mono text-base font-semibold text-[#991B1B]">
+                    {corpusStats.failedJobsCount}
+                  </dd>
+                </div>
+              </dl>
+            ) : null}
+
+            <div className="mt-4 flex items-center justify-between text-xs text-[#71717A]">
               <span className="inline-flex items-center gap-1 font-mono">
                 <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                incometaxindia.gov.in (planned)
+                incometaxindia.gov.in · indiacode.nic.in
               </span>
+              <Link
+                to="/sources"
+                className="font-medium text-[#09090B] hover:underline"
+              >
+                Open Corpus →
+              </Link>
             </div>
           </div>
         </section>
