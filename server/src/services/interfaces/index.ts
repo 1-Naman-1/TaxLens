@@ -5,6 +5,7 @@
  * - Phase 5–6: LLMService
  */
 
+import type { ZodType, ZodTypeDef } from 'zod';
 import type { DocumentChunkDTO } from '../../models/DocumentChunk.js';
 import type { LegalDocumentType, SourceTier } from '../../models/LegalDocument.js';
 
@@ -122,9 +123,22 @@ export interface LlmGenerationResult<T> {
   usage: LlmTokenUsage;
 }
 
-export interface LLMService {
-  generateStructured<T>(prompt: string, schemaName: string): Promise<LlmGenerationResult<T>>;
+export interface LlmStructuredRequest<T> {
+  prompt: string;
+  schemaName: string;
+  schema: ZodType<T, ZodTypeDef, unknown>;
+  systemInstruction?: string;
+  temperature?: number;
 }
+
+export interface LlmService {
+  readonly provider: 'gemini' | 'mock';
+  readonly model: string;
+  generateStructured<T>(request: LlmStructuredRequest<T>): Promise<LlmGenerationResult<T>>;
+}
+
+/** @deprecated Use LlmService */
+export type LLMService = LlmService;
 
 export type EmbeddingTaskType = 'RETRIEVAL_DOCUMENT' | 'RETRIEVAL_QUERY';
 

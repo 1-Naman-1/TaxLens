@@ -51,7 +51,7 @@ export function DashboardPage() {
             </p>
           </div>
           <span className="rounded border border-[#E4E4E7] bg-[#FFFFFF] px-2 py-1 font-mono text-[11px] text-[#52525B]">
-            Phase 2 · Corpus
+            Phase 5 · Query Planner
           </span>
         </div>
       </header>

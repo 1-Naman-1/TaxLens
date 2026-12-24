@@ -72,6 +72,12 @@ const envSchema = z.object({
   GEMINI_EMBEDDING_MAX_RETRIES: z.coerce.number().int().nonnegative().max(10).default(3),
   GEMINI_EMBEDDING_TIMEOUT_MS: z.coerce.number().int().positive().max(120000).default(30000),
 
+  // Phase 5: Pluggable LLM configuration
+  LLM_PROVIDER: z.enum(['gemini', 'mock']).default('gemini'),
+  GEMINI_MODEL: z.string().trim().min(1).default('gemini-2.5-flash'),
+  GEMINI_LLM_TIMEOUT_MS: z.coerce.number().int().positive().max(120000).default(30000),
+  GEMINI_LLM_MAX_RETRIES: z.coerce.number().int().nonnegative().max(5).default(2),
+
   VECTOR_STORE_PROVIDER: z.enum(['qdrant', 'memory']).default('qdrant'),
   QDRANT_URL: z.string().trim().optional(),
   QDRANT_API_KEY: z.string().trim().optional(),
