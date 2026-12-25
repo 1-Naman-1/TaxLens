@@ -13,3 +13,10 @@ export {
   previewQueryPlanCandidates,
   type QueryPlanPreviewResult,
 } from './queryPlanner.js';
+export {
+  buildInsufficientEvidenceResult,
+  extractGeneratedClaims,
+  synthesizeGroundedAnswer,
+  type AnswerSynthesisInput,
+  type AnswerSynthesisOutput,
+} from './answerSynthesizer.js';

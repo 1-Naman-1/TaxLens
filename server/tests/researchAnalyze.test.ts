@@ -9,6 +9,7 @@ import { LegalDocument } from '../src/models/LegalDocument.js';
 import { Provision } from '../src/models/Provision.js';
 import { ProvisionVersion } from '../src/models/ProvisionVersion.js';
 import { ResearchMessage, type ResearchMessageDoc } from '../src/models/ResearchMessage.js';
+import { ResearchResult } from '../src/models/ResearchResult.js';
 import { ResearchSession, type ResearchSessionDoc } from '../src/models/ResearchSession.js';
 import { User, type UserDocument } from '../src/models/User.js';
 
@@ -164,6 +165,10 @@ describe('TaxLens Phase 5 Research Analyze, Clarification Flow & Auth Protection
       );
       return makeListQuery(items) as unknown as ReturnType<typeof ResearchMessage.find>;
     });
+
+    vi.spyOn(ResearchResult, 'find').mockImplementation(
+      () => makeListQuery([]) as unknown as ReturnType<typeof ResearchResult.find>
+    );
 
     // Empty corpus stubs so corpus enrichment runs cleanly offline
     vi.spyOn(Provision, 'find').mockImplementation(() => makeListQuery([]) as unknown as ReturnType<typeof Provision.find>);

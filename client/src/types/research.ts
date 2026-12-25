@@ -244,6 +244,7 @@ export interface ResearchMessageDTO {
 export interface ResearchSessionDetailResponse {
   session: ResearchSessionDTO;
   messages: ResearchMessageDTO[];
+  latestResult?: ResearchResultDTO | null;
 }
 
 export interface ClarifyPayload {
@@ -253,4 +254,185 @@ export interface ClarifyPayload {
   updatedDates?: Partial<ExtractedDates>;
   proceedWithAssumptions?: boolean;
   includePreview?: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6: ResearchResult, FR-09 Structured Answer & LangGraph SSE Events
+// ---------------------------------------------------------------------------
+
+export type ResearchResultStatus = 'COMPLETED' | 'INSUFFICIENT_EVIDENCE' | 'FAILED';
+
+export type ReasoningBasisType =
+  | 'STATUTORY_TEXT'
+  | 'DEPARTMENTAL_GUIDANCE'
+  | 'AI_INTERPRETATION';
+
+export type WorkflowStage =
+  | 'QUERY_UNDERSTANDING'
+  | 'TEMPORAL_RESOLUTION'
+  | 'QUERY_PLANNING'
+  | 'HYBRID_RETRIEVAL'
+  | 'ANSWER_SYNTHESIS'
+  | 'FINALIZING';
+
+export interface WorkflowStageEvent {
+  workflowRunId: string;
+  stage: WorkflowStage;
+  status: 'STARTED' | 'COMPLETED' | 'SKIPPED' | 'RETRYING' | 'FAILED';
+  message: string;
+  timestamp: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface ExpandedEvidenceContext {
+  relation: 'PARENT_PROVISION' | 'DEFINED_IN';
+  provisionId: string;
+  identifier: string;
+  heading: string | null;
+  provisionType: string;
+  versionIdentifier: string | null;
+  text: string;
+}
+
+export interface RetrievedEvidenceItem {
+  evidenceKey: string;
+  chunkId: string;
+  legalDocumentId: string;
+  documentTitle: string;
+  documentType: string;
+  sourceTier: number;
+  issuingAuthority: string;
+  provisionId: string | null;
+  provisionVersionId: string | null;
+  identifier: string | null;
+  hierarchyPath: string[];
+  versionIdentifier: string | null;
+  validFrom: string | null;
+  validUntil: string | null;
+  publicationDate: string | null;
+  officialUrl: string | null;
+  retrievedAt: string | null;
+  lastVerifiedAt: string | null;
+  verificationStatus: string;
+  excerptText: string;
+  expandedContext: ExpandedEvidenceContext[];
+  scores: {
+    vectorScore: number | null;
+    vectorRank: number | null;
+    bm25Score: number | null;
+    bm25Rank: number | null;
+    rrfScore: number;
+    sourceTierBoost: number;
+    rerankScore: number;
+    finalScore: number;
+    matchSources: Array<'vector' | 'bm25' | 'identifier'>;
+    reasons: string[];
+  };
+}
+
+export interface StructuredResearchAnswer {
+  shortAnswer: string;
+  factsConsidered: Array<{
+    label: string;
+    value: string;
+    source: 'CONFIRMED' | 'SUPPLIED';
+  }>;
+  missingFactsAndAssumptions: Array<{
+    item: string;
+    type: 'MISSING_FACT' | 'ASSUMPTION';
+    impact: string;
+  }>;
+  potentiallyApplicableLegislation: Array<{
+    actOrRulesName: string;
+    role: string;
+    rationale: string;
+  }>;
+  relevantProvisions: Array<{
+    actOrRulesName: string;
+    identifier: string;
+    heading?: string | null;
+    sourceTier: number;
+    evidenceKeys: string[];
+  }>;
+  reasoning: Array<{
+    point: string;
+    explanation: string;
+    evidenceKeys: string[];
+    basisType: ReasoningBasisType;
+  }>;
+  applicablePeriodAndVersion: {
+    periodSummary: string;
+    versionSummary: string;
+    dateCaveats: string[];
+  };
+  amendmentAndEffectiveDateAnalysis: {
+    summary: string;
+    amendmentItems: Array<{
+      description: string;
+      effectiveDate: string | null;
+      evidenceKeys: string[];
+    }>;
+    unknownDateWarnings: string[];
+  };
+  supportingOfficialSources: Array<{
+    evidenceKey: string;
+    title: string;
+    documentType: string;
+    sourceTier: number;
+    identifier?: string | null;
+    officialUrl: string | null;
+    relevanceNote: string;
+  }>;
+  uncertaintiesAndVerificationPoints: string[];
+}
+
+export interface ResearchResultDTO {
+  id: string;
+  sessionId: string;
+  runNumber: number;
+  status: ResearchResultStatus;
+  applicableLawCandidates: unknown[];
+  temporalAnalysis: TemporalResolution | null;
+  retrievedEvidence: RetrievedEvidenceItem[];
+  structuredAnswer: StructuredResearchAnswer;
+  generatedClaims: Array<{
+    claimId: string;
+    text: string;
+    citedEvidenceKeys: string[];
+    basisType: string;
+  }>;
+  verificationResults: {
+    stage: 'PHASE_6_PRE_VERIFICATION';
+    checkedAt: string | null;
+    notes: string[];
+  };
+  executionMeta: {
+    workflowRunId: string;
+    stagesCompleted: string[];
+    retrievalAttempts: number;
+    durationMs: number;
+    degradedWarnings: string[];
+    providerError?: { code: string; message: string } | null;
+  };
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RunResearchWorkflowResponse {
+  workflowRunId: string;
+  sessionId: string;
+  title: string;
+  sessionStatus: ResearchSessionStatus;
+  haltedForClarification: boolean;
+  structuredQuery: StructuredQueryRepresentation | null;
+  clarificationQuestions: MissingMaterialFact[];
+  temporalResolution: TemporalResolution | null;
+  queryPlan: ResearchQueryPlan | null;
+  result: ResearchResultDTO | null;
+  providerError: { code: string; message: string } | null;
+}
+
+export interface ResearchResultsListResponse {
+  sessionId: string;
+  results: ResearchResultDTO[];
 }

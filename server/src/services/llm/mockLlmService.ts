@@ -261,6 +261,10 @@ export class MockDeterministicLlmService implements LlmService {
   async generateStructured<T>(
     request: LlmStructuredRequest<T>
   ): Promise<LlmGenerationResult<T>> {
+    if (request.schemaName === 'StructuredResearchAnswer') {
+      return this.generateMockAnswerSynthesis(request);
+    }
+
     const query = extractOriginalQueryFromPrompt(request.prompt);
     const dates = extractFiscalDates(query);
     const researchContext = detectContext(query);
@@ -507,6 +511,292 @@ export class MockDeterministicLlmService implements LlmService {
       candidateLegalConcepts,
       explicitStatutoryRefs,
       searchTerms,
+    };
+
+    const validated = request.schema.parse(payload);
+    return {
+      data: validated,
+      usage: {
+        inputTokens: Math.max(1, Math.ceil(request.prompt.length / 4)),
+        outputTokens: Math.max(1, Math.ceil(JSON.stringify(validated).length / 4)),
+        model: this.model,
+      },
+    };
+  }
+
+  private generateMockAnswerSynthesis<T>(
+    request: LlmStructuredRequest<T>
+  ): LlmGenerationResult<T> {
+    const query = extractOriginalQueryFromPrompt(request.prompt);
+
+    const evidenceSectionMatch = /<RETRIEVED_EVIDENCE[^>]*>([\s\S]*?)<\/RETRIEVED_EVIDENCE>/i.exec(
+      request.prompt
+    );
+    const evidenceBlock = evidenceSectionMatch?.[1]?.trim() ?? '';
+
+    const evidenceItems: Array<{
+      evidenceKey: string;
+      title: string;
+      documentType: string;
+      sourceTier: number;
+      identifier: string | null;
+      validFrom: string | null;
+      validUntil: string | null;
+      officialUrl: string | null;
+      excerpt: string;
+    }> = [];
+
+    if (evidenceBlock && !evidenceBlock.includes('[NO OFFICIAL EVIDENCE RETRIEVED')) {
+      const chunks = evidenceBlock.split(/\n\s*---\s*\n/);
+      for (const raw of chunks) {
+        const keyMatch = /^\[(E\d+)\]/m.exec(raw.trim());
+        if (!keyMatch || !keyMatch[1]) continue;
+        const title = /^ {2}Title:\s*(.+)$/m.exec(raw)?.[1]?.trim() ?? 'Official Source';
+        const typeLine = /^ {2}Type:\s*(\S+)\s*\(Source Tier (\d)\)/m.exec(raw);
+        const documentType = typeLine?.[1]?.trim() ?? 'STATUTE';
+        const sourceTier = Number(typeLine?.[2] ?? 1);
+        const rawId = /^ {2}Identifier:\s*(.+)$/m.exec(raw)?.[1]?.trim() ?? null;
+        const identifier = rawId && rawId !== 'N/A' ? rawId : null;
+        const validLine = /validFrom:\s*(\S+)\s*\|\s*validUntil:\s*(\S+)/i.exec(raw);
+        const validFrom = validLine?.[1] && validLine[1] !== 'UNKNOWN' ? validLine[1] : null;
+        const validUntil = validLine?.[2] && validLine[2] !== 'UNKNOWN' ? validLine[2] : null;
+        const rawUrl = /^ {2}Official URL:\s*(.+)$/m.exec(raw)?.[1]?.trim() ?? null;
+        const officialUrl = rawUrl && rawUrl !== 'NONE' ? rawUrl : null;
+        const excerptPart = / {2}Excerpt:\s*\n([\s\S]*?)(?:\n {2}Expanded Context:|$)/.exec(raw);
+        const excerpt = excerptPart?.[1]?.trim() ?? '';
+
+        evidenceItems.push({
+          evidenceKey: keyMatch[1],
+          title,
+          documentType,
+          sourceTier: Number.isFinite(sourceTier) ? Math.min(5, Math.max(1, sourceTier)) : 1,
+          identifier,
+          validFrom,
+          validUntil,
+          officialUrl,
+          excerpt,
+        });
+      }
+    }
+
+    // Parse temporal & facts blocks when present in the prompt
+    let candidateLegislation: Array<{ actOrRulesName: string; role: string; reason: string }> = [];
+    let resolvedTargetDateIso: string | null = null;
+    let temporalExplanation = 'Temporal resolution completed from provided facts.';
+    let confirmedFacts: Array<{ label: string; value: string; source: 'CONFIRMED' | 'SUPPLIED' }> = [];
+    let suppliedFacts: Array<{ label: string; value: string; source: 'CONFIRMED' | 'SUPPLIED' }> = [];
+    let assumptions: string[] = [];
+    let missingMaterialFacts: Array<{ question: string; whyItMatters: string }> = [];
+
+    try {
+      const tempRaw = /<TEMPORAL_RESOLUTION>\s*([\s\S]*?)\s*<\/TEMPORAL_RESOLUTION>/i.exec(
+        request.prompt
+      )?.[1];
+      if (tempRaw) {
+        const parsed = JSON.parse(tempRaw) as {
+          candidateLegislation?: Array<{ actOrRulesName: string; role: string; reason: string }>;
+          resolvedTargetDateIso?: string | null;
+          explanation?: string;
+        };
+        candidateLegislation = parsed.candidateLegislation ?? [];
+        resolvedTargetDateIso = parsed.resolvedTargetDateIso ?? null;
+        if (parsed.explanation) temporalExplanation = parsed.explanation;
+      }
+    } catch {
+      // ignore malformed mock parse
+    }
+
+    try {
+      const factsRaw = /<CONFIRMED_AND_SUPPLIED_FACTS>\s*([\s\S]*?)\s*<\/CONFIRMED_AND_SUPPLIED_FACTS>/i.exec(
+        request.prompt
+      )?.[1];
+      if (factsRaw) {
+        const parsed = JSON.parse(factsRaw) as {
+          confirmedFacts?: Array<{ label: string; value: string; source: 'CONFIRMED' | 'SUPPLIED' }>;
+          suppliedFacts?: Array<{ label: string; value: string; source: 'CONFIRMED' | 'SUPPLIED' }>;
+        };
+        confirmedFacts = parsed.confirmedFacts ?? [];
+        suppliedFacts = parsed.suppliedFacts ?? [];
+      }
+    } catch {
+      // ignore
+    }
+
+    try {
+      const gapsRaw = /<ASSUMPTIONS_AND_GAPS>\s*([\s\S]*?)\s*<\/ASSUMPTIONS_AND_GAPS>/i.exec(
+        request.prompt
+      )?.[1];
+      if (gapsRaw) {
+        const parsed = JSON.parse(gapsRaw) as {
+          assumptions?: string[];
+          missingMaterialFacts?: Array<{ question: string; whyItMatters: string }>;
+        };
+        assumptions = parsed.assumptions ?? [];
+        missingMaterialFacts = parsed.missingMaterialFacts ?? [];
+      }
+    } catch {
+      // ignore
+    }
+
+    const factsConsidered = [...confirmedFacts, ...suppliedFacts];
+    const missingFactsAndAssumptions = [
+      ...missingMaterialFacts.map((m) => ({
+        item: m.question,
+        type: 'MISSING_FACT' as const,
+        impact: m.whyItMatters,
+      })),
+      ...assumptions.map((a) => ({
+        item: a,
+        type: 'ASSUMPTION' as const,
+        impact: 'Explicit user-approved assumption; confirm before filing or advising.',
+      })),
+    ];
+
+    const isOutOfScopeQuery = /\b(gst|cgst|sgst|igst|fema|companies act)\b/i.test(query);
+    if (evidenceItems.length === 0 || isOutOfScopeQuery) {
+      const reason = isOutOfScopeQuery
+        ? 'This query appears to fall outside the Indian Income-tax official corpus currently indexed in TaxLens.'
+        : 'No official source excerpts were retrieved from the indexed corpus to support an answer.';
+
+      const insufficientPayload = {
+        status: 'INSUFFICIENT_EVIDENCE' as const,
+        insufficientEvidenceReason: reason,
+        structuredAnswer: {
+          shortAnswer: `Insufficient evidence in the indexed official corpus to conclude on this question. ${reason}`,
+          factsConsidered,
+          missingFactsAndAssumptions,
+          potentiallyApplicableLegislation: candidateLegislation.map((c) => ({
+            actOrRulesName: c.actOrRulesName,
+            role: c.role,
+            rationale: c.reason,
+          })),
+          relevantProvisions: [],
+          reasoning: [],
+          applicablePeriodAndVersion: {
+            periodSummary: resolvedTargetDateIso
+              ? `Target anchor date: ${resolvedTargetDateIso}.`
+              : 'No target period resolved.',
+            versionSummary: 'No applicable provision version matched in the indexed corpus.',
+            dateCaveats: ['Effective dates and versions could not be established from retrieved evidence.'],
+          },
+          amendmentAndEffectiveDateAnalysis: {
+            summary: 'No amendment or effective-date evidence retrieved from the official corpus.',
+            amendmentItems: [],
+            unknownDateWarnings: ['Corpus returned no matching statutory/circular excerpts.'],
+          },
+          supportingOfficialSources: [],
+          uncertaintiesAndVerificationPoints: [
+            reason,
+            'Verify applicability directly against official publications at incometaxindia.gov.in and seek Chartered Accountant review.',
+          ],
+        },
+      };
+
+      const validated = request.schema.parse(insufficientPayload);
+      return {
+        data: validated,
+        usage: {
+          inputTokens: Math.max(1, Math.ceil(request.prompt.length / 4)),
+          outputTokens: Math.max(1, Math.ceil(JSON.stringify(validated).length / 4)),
+          model: this.model,
+        },
+      };
+    }
+
+    const primaryEv = evidenceItems[0]!;
+    const keyRefs = evidenceItems.slice(0, 3).map((e) => e.evidenceKey);
+    const unknownDateWarnings = evidenceItems
+      .filter((e) => !e.validFrom || !e.validUntil)
+      .map(
+        (e) =>
+          `${e.evidenceKey} (${e.identifier ?? e.title}): validFrom=${e.validFrom ?? 'UNKNOWN'}, validUntil=${e.validUntil ?? 'UNKNOWN'}.`
+      );
+
+    const payload = {
+      status: 'COMPLETED' as const,
+      insufficientEvidenceReason: null,
+      structuredAnswer: {
+        shortAnswer: `Based strictly on the retrieved official evidence (${keyRefs.join(', ')}), ${primaryEv.identifier ?? primaryEv.title} is the primary relevant source retrieved for this research query. Review the excerpted wording and temporal caveats below before reaching a final tax position.`,
+        factsConsidered,
+        missingFactsAndAssumptions,
+        potentiallyApplicableLegislation:
+          candidateLegislation.length > 0
+            ? candidateLegislation.map((c) => ({
+                actOrRulesName: c.actOrRulesName,
+                role: c.role,
+                rationale: c.reason,
+              }))
+            : [
+                {
+                  actOrRulesName: primaryEv.title,
+                  role: 'PRIMARY_CANDIDATE',
+                  rationale: `Derived from retrieved evidence ${primaryEv.evidenceKey}.`,
+                },
+              ],
+        relevantProvisions: evidenceItems.map((e) => ({
+          actOrRulesName: e.title,
+          identifier: e.identifier ?? e.documentType,
+          heading: null,
+          sourceTier: e.sourceTier,
+          evidenceKeys: [e.evidenceKey],
+        })),
+        reasoning: [
+          {
+            point: `Retrieved source excerpt (${primaryEv.identifier ?? primaryEv.title})`,
+            explanation:
+              primaryEv.excerpt.length > 320
+                ? `${primaryEv.excerpt.slice(0, 320).trim()}...`
+                : primaryEv.excerpt || `Referenced official source ${primaryEv.evidenceKey}.`,
+            evidenceKeys: [primaryEv.evidenceKey],
+            basisType:
+              primaryEv.sourceTier <= 2
+                ? ('STATUTORY_TEXT' as const)
+                : ('DEPARTMENTAL_GUIDANCE' as const),
+          },
+          {
+            point: 'Application to supplied facts (preliminary research aid)',
+            explanation:
+              'The retrieved text should be checked against the confirmed facts, thresholds, exceptions, and any treaty/rule conditions applicable to the stated period.',
+            evidenceKeys: keyRefs,
+            basisType: 'AI_INTERPRETATION' as const,
+          },
+        ],
+        applicablePeriodAndVersion: {
+          periodSummary: temporalExplanation,
+          versionSummary: resolvedTargetDateIso
+            ? `Evaluated against anchor date ${resolvedTargetDateIso} using ${evidenceItems.length} retrieved evidence item(s).`
+            : `Evaluated across ${evidenceItems.length} retrieved evidence item(s); no anchor date locked.`,
+          dateCaveats:
+            unknownDateWarnings.length > 0
+              ? unknownDateWarnings
+              : ['Verify whether any subsequent Finance Act or notification altered this provision.'],
+        },
+        amendmentAndEffectiveDateAnalysis: {
+          summary:
+            unknownDateWarnings.length > 0
+              ? 'One or more retrieved sources carry unknown validity dates; effective-date applicability must be confirmed manually.'
+              : 'Retrieved evidence records explicit validity boundaries for review.',
+          amendmentItems: evidenceItems.slice(0, 2).map((e) => ({
+            description: `${e.title}${e.identifier ? ` — ${e.identifier}` : ''} captured in evidence pack.`,
+            effectiveDate: e.validFrom,
+            evidenceKeys: [e.evidenceKey],
+          })),
+          unknownDateWarnings,
+        },
+        supportingOfficialSources: evidenceItems.map((e) => ({
+          evidenceKey: e.evidenceKey,
+          title: e.title,
+          documentType: e.documentType,
+          sourceTier: e.sourceTier,
+          identifier: e.identifier,
+          officialUrl: e.officialUrl,
+          relevanceNote: `Retrieved official Tier ${e.sourceTier} ${e.documentType} source (${e.evidenceKey}).`,
+        })),
+        uncertaintiesAndVerificationPoints: [
+          'This response is generated in deterministic offline mode (LLM_PROVIDER=mock) for testing and workflow validation.',
+          'Full claim-to-evidence verification runs in Phase 7. Inspect the original official source and obtain qualified Chartered Accountant review before relying on any conclusion.',
+        ],
+      },
     };
 
     const validated = request.schema.parse(payload);

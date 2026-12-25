@@ -81,6 +81,14 @@ export function App() {
             }
           />
           <Route
+            path="/research/:sessionId"
+            element={
+              <RequireAuth>
+                <ResearchWorkspacePage />
+              </RequireAuth>
+            }
+          />
+          <Route
             path="/history"
             element={
               <RequireAuth>

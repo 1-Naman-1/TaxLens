@@ -1,44 +1,50 @@
 import {
   AlertTriangle,
-  BookOpen,
-  ExternalLink,
-  FileSearch,
   Info,
   Loader2,
   PanelRightClose,
   PanelRightOpen,
+  Play,
   RotateCcw,
   Send,
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
-import { useLocation, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   analyzeResearchQuery,
   fetchResearchSession,
+  runResearchWorkflowStream,
   submitResearchClarification,
 } from '../api/research';
 import { ClarificationCard } from '../components/ClarificationCard';
 import { EmptyState } from '../components/EmptyState';
+import { EvidenceViewerDrawer } from '../components/EvidenceViewerDrawer';
 import { ExtractedFactsPanel } from '../components/ExtractedFactsPanel';
 import { QueryPlanPreviewPanel } from '../components/QueryPlanPreviewPanel';
+import { ResearchAnswerView } from '../components/ResearchAnswerView';
+import { ResearchProgressBar } from '../components/ResearchProgressBar';
 import { TemporalApplicabilityCard } from '../components/TemporalApplicabilityCard';
 import type {
   ExtractedDates,
   MissingMaterialFact,
   ResearchMessageDTO,
   ResearchQueryPlan,
+  ResearchResultDTO,
   ResearchSessionStatus,
   StructuredQueryRepresentation,
   TemporalResolution,
+  WorkflowStageEvent,
 } from '../types/research';
 import type { RetrievedCandidateProvenance } from '../types/retrieval';
 
 export function ResearchWorkspacePage() {
   const location = useLocation();
+  const navigate = useNavigate();
+  const params = useParams<{ sessionId?: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const initialQuery =
     (location.state as { initialQuery?: string } | null)?.initialQuery ?? '';
-  const urlSessionId = searchParams.get('sessionId');
+  const urlSessionId = params.sessionId ?? searchParams.get('sessionId');
 
   const [query, setQuery] = useState(initialQuery);
   const [drawerOpen, setDrawerOpen] = useState(true);
@@ -56,15 +62,24 @@ export function ResearchWorkspacePage() {
   const [previewDegradedReasons, setPreviewDegradedReasons] = useState<string[]>([]);
   const [messages, setMessages] = useState<ResearchMessageDTO[]>([]);
 
+  // Phase 6 workflow & answer state
+  const [latestResult, setLatestResult] = useState<ResearchResultDTO | null>(null);
+  const [selectedEvidenceKey, setSelectedEvidenceKey] = useState<string | null>(null);
+  const [workflowEvents, setWorkflowEvents] = useState<WorkflowStageEvent[]>([]);
+  const [isRunningWorkflow, setIsRunningWorkflow] = useState(false);
+  const [providerError, setProviderError] = useState<{ code: string; message: string } | null>(
+    null
+  );
+
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
   const [isHydrating, setIsHydrating] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // Hydrate saved session when ?sessionId=... is present
+  // Hydrate saved session when /research/:sessionId or ?sessionId=... is present
   useEffect(() => {
     if (!urlSessionId) return;
-    if (sessionId === urlSessionId && structuredQuery) return;
+    if (sessionId === urlSessionId && (structuredQuery || latestResult)) return;
 
     let active = true;
     setIsHydrating(true);
@@ -82,6 +97,11 @@ export function ResearchWorkspacePage() {
         setQueryPlan(res.session.activeQueryPlan);
         setClarificationQuestions(res.session.activeStructuredQuery?.missingMaterialFacts ?? []);
         setMessages(res.messages);
+        if (res.latestResult) {
+          setLatestResult(res.latestResult);
+          setSelectedEvidenceKey(res.latestResult.retrievedEvidence[0]?.evidenceKey ?? null);
+          setProviderError(res.latestResult.executionMeta.providerError ?? null);
+        }
       })
       .catch((err) => {
         if (!active) return;
@@ -96,7 +116,7 @@ export function ResearchWorkspacePage() {
     return () => {
       active = false;
     };
-  }, [urlSessionId, sessionId, structuredQuery]);
+  }, [urlSessionId, sessionId, structuredQuery, latestResult]);
 
   const applyResponse = (res: {
     sessionId: string;
@@ -131,6 +151,10 @@ export function ResearchWorkspacePage() {
 
     setIsAnalyzing(true);
     setErrorMessage(null);
+    setProviderError(null);
+    setWorkflowEvents([]);
+    setLatestResult(null);
+    setSelectedEvidenceKey(null);
     try {
       const res = await analyzeResearchQuery({
         query: trimmed,
@@ -174,6 +198,63 @@ export function ResearchWorkspacePage() {
     }
   };
 
+  const handleRunWorkflow = async (proceedWithAssumptions = false) => {
+    if (!sessionId) return;
+    setIsRunningWorkflow(true);
+    setErrorMessage(null);
+    setProviderError(null);
+    setWorkflowEvents([]);
+
+    try {
+      const output = await runResearchWorkflowStream(
+        sessionId,
+        { proceedWithAssumptions },
+        {
+          onStageEvent: (event) => {
+            setWorkflowEvents((prev) => [...prev, event]);
+          },
+        }
+      );
+
+      if (output.sessionStatus) {
+        setSessionStatus(output.sessionStatus);
+      }
+      if (output.structuredQuery) {
+        setStructuredQuery(output.structuredQuery);
+        setClarificationQuestions(output.clarificationQuestions);
+      }
+      if (output.temporalResolution) {
+        setTemporalResolution(output.temporalResolution);
+      }
+      if (output.queryPlan) {
+        setQueryPlan(output.queryPlan);
+      }
+      if (output.providerError) {
+        setProviderError(output.providerError);
+      }
+      if (output.result) {
+        setLatestResult(output.result);
+        setSelectedEvidenceKey(output.result.retrievedEvidence[0]?.evidenceKey ?? null);
+        setDrawerOpen(true);
+      }
+      if (output.sessionId && !params.sessionId) {
+        setSearchParams({ sessionId: output.sessionId }, { replace: true });
+      }
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Research workflow execution failed.';
+      setProviderError({ code: 'WORKFLOW_REQUEST_FAILED', message });
+      setErrorMessage(message);
+    } finally {
+      setIsRunningWorkflow(false);
+    }
+  };
+
+  const handleSelectEvidenceKey = (evidenceKey: string) => {
+    setSelectedEvidenceKey(evidenceKey);
+    setDrawerOpen(true);
+  };
+
   const handleResetWorkspace = () => {
     setSessionId(null);
     setSessionTitle(null);
@@ -185,10 +266,23 @@ export function ResearchWorkspacePage() {
     setPreviewCandidates([]);
     setPreviewDegradedReasons([]);
     setMessages([]);
+    setLatestResult(null);
+    setSelectedEvidenceKey(null);
+    setWorkflowEvents([]);
+    setProviderError(null);
     setErrorMessage(null);
     setQuery('');
-    setSearchParams({}, { replace: true });
+    if (params.sessionId) {
+      navigate('/research', { replace: true });
+    } else {
+      setSearchParams({}, { replace: true });
+    }
   };
+
+  const canRunResearch =
+    Boolean(sessionId && structuredQuery) &&
+    sessionStatus !== 'AWAITING_CLARIFICATION' &&
+    !isRunningWorkflow;
 
   return (
     <div className="flex h-full flex-col lg:flex-row">
@@ -207,7 +301,9 @@ export function ResearchWorkspacePage() {
                       'rounded border px-2 py-0.5 font-mono text-[10px]',
                       sessionStatus === 'AWAITING_CLARIFICATION'
                         ? 'border-[#EAB308]/40 bg-[#FEFCE8] text-[#854D0E]'
-                        : 'border-[#18181B]/25 bg-[#F4F4F5] text-[#09090B]',
+                        : sessionStatus === 'FAILED'
+                          ? 'border-[#FCA5A5] bg-[#FEF2F2] text-[#991B1B]'
+                          : 'border-[#18181B]/25 bg-[#F4F4F5] text-[#09090B]',
                     ].join(' ')}
                   >
                     {sessionStatus}
@@ -216,7 +312,7 @@ export function ResearchWorkspacePage() {
               </div>
               <p className="mt-1 truncate text-[13px] text-[#52525B]">
                 {sessionTitle ??
-                  'Phase 5: Query understanding, fact confirmation, temporal law resolution & retrieval planning.'}
+                  'End-to-end Indian income-tax research: fact confirmation, temporal resolution, hybrid retrieval & source-grounded note generation.'}
               </p>
             </div>
 
@@ -292,7 +388,7 @@ export function ResearchWorkspacePage() {
                   </p>
                   <button
                     type="submit"
-                    disabled={isAnalyzing || isHydrating}
+                    disabled={isAnalyzing || isHydrating || isRunningWorkflow}
                     className="inline-flex items-center gap-1.5 rounded-md bg-[#18181B] px-3.5 py-2 text-xs font-medium text-[#FFFFFF] transition-colors hover:bg-[#27272A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900 focus-visible:ring-offset-2 disabled:opacity-60"
                   >
                     {isAnalyzing ? (
@@ -328,8 +424,8 @@ export function ResearchWorkspacePage() {
             </div>
           )}
 
-          {/* Phase 5 Results Stack */}
-          {structuredQuery && temporalResolution && queryPlan ? (
+          {/* Phase 5 + Phase 6 Workspace Stack */}
+          {structuredQuery ? (
             <div className="mt-6 space-y-4">
               {/* Missing-Fact Clarification Card */}
               {sessionStatus === 'AWAITING_CLARIFICATION' &&
@@ -347,17 +443,64 @@ export function ResearchWorkspacePage() {
                   />
                 )}
 
-              {/* Ready banner when all critical facts are confirmed or explicitly assumed */}
-              {sessionStatus === 'READY_FOR_RESEARCH' && (
+              {/* Run Research CTA bar when ready or re-running */}
+              {(sessionStatus === 'READY_FOR_RESEARCH' ||
+                sessionStatus === 'COMPLETED' ||
+                sessionStatus === 'FAILED') && (
                 <div
                   role="status"
-                  className="rounded-md border border-[#18181B]/20 bg-[#F4F4F5] px-4 py-3 text-xs leading-relaxed text-[#09090B]"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[#18181B]/20 bg-[#F4F4F5] px-4 py-3 text-xs text-[#09090B]"
                 >
-                  <span className="font-semibold">Ready for Phase 6 Research Workflow.</span>{' '}
-                  Facts, period analysis, and hybrid retrieval queries are prepared below.
-                  End-to-end LangGraph orchestration and grounded legal answer synthesis connect in
-                  Phase 6.
+                  <div className="min-w-0">
+                    <p className="font-semibold">
+                      {sessionStatus === 'COMPLETED'
+                        ? 'Research note complete.'
+                        : sessionStatus === 'FAILED'
+                          ? 'Previous workflow run encountered an error.'
+                          : 'Facts & period ready for research workflow.'}
+                    </p>
+                    <p className="mt-0.5 text-[#52525B]">
+                      {sessionStatus === 'COMPLETED'
+                        ? 'Re-run anytime after editing facts or ingesting additional official documents.'
+                        : 'Executes the stateful LangGraph pipeline with bounded retrieval retry and strict source grounding.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!canRunResearch}
+                    onClick={() => void handleRunWorkflow(false)}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-[#18181B] px-3.5 py-2 text-xs font-medium text-[#FFFFFF] transition-colors hover:bg-[#27272A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900 disabled:opacity-60"
+                  >
+                    {isRunningWorkflow ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        <span>Running Research...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{latestResult ? 'Re-run Research' : 'Run Research'}</span>
+                      </>
+                    )}
+                  </button>
                 </div>
+              )}
+
+              {/* Multi-Stage Live SSE Progress Bar */}
+              <ResearchProgressBar
+                events={workflowEvents}
+                isRunning={isRunningWorkflow}
+                providerError={providerError}
+                onRetry={() => void handleRunWorkflow(false)}
+              />
+
+              {/* Structured FR-09 Research Answer View */}
+              {latestResult && (
+                <ResearchAnswerView
+                  result={latestResult}
+                  selectedEvidenceKey={selectedEvidenceKey}
+                  onSelectEvidenceKey={handleSelectEvidenceKey}
+                />
               )}
 
               {/* Extracted Facts Panel (FR-03) */}
@@ -372,34 +515,12 @@ export function ResearchWorkspacePage() {
               />
 
               {/* Temporal Applicability & Law Identification Card (FR-04) */}
-              <TemporalApplicabilityCard temporal={temporalResolution} />
+              {temporalResolution && (
+                <TemporalApplicabilityCard temporal={temporalResolution} />
+              )}
 
               {/* Collapsible Query Plan Preview Panel */}
-              <QueryPlanPreviewPanel plan={queryPlan} />
-
-              {/* Phase 6 placeholder */}
-              <section
-                aria-labelledby="research-analysis-heading"
-                className="rounded-lg border border-[#E4E4E7] bg-[#FFFFFF] p-5"
-              >
-                <div className="flex items-center justify-between border-b border-[#E4E4E7] pb-3">
-                  <div className="flex items-center gap-2">
-                    <FileSearch className="h-4 w-4 text-[#71717A]" aria-hidden="true" />
-                    <h2
-                      id="research-analysis-heading"
-                      className="text-sm font-semibold text-[#09090B]"
-                    >
-                      Research Analysis
-                    </h2>
-                  </div>
-                  <span className="font-mono text-[11px] text-[#71717A]">Phase 6</span>
-                </div>
-                <p className="mt-3 text-[13px] leading-[1.65] text-[#52525B]">
-                  No final legal answer is generated in Phase 5. The structured facts, temporal
-                  applicability resolution, and retrieval plan above will feed directly into Phase
-                  6&apos;s LangGraph workflow and Phase 7&apos;s claim-to-evidence verifier.
-                </p>
-              </section>
+              {queryPlan && <QueryPlanPreviewPanel plan={queryPlan} />}
 
               {/* Lightweight Session Thread History when reloaded */}
               {messages.length > 0 && (
@@ -433,8 +554,8 @@ export function ResearchWorkspacePage() {
               <div className="mt-6 space-y-4">
                 <section className="rounded-lg border border-[#E4E4E7] bg-[#FFFFFF] p-5">
                   <EmptyState
-                    title="Submit a tax query to begin Phase 5 analysis"
-                    description="TaxLens will extract supplied vs. inferred facts, flag missing material information, resolve the applicable fiscal period and candidate Act (1961 vs 2025 + Rules), and generate a deterministic retrieval query plan."
+                    title="Submit a tax query to begin research"
+                    description="TaxLens will extract supplied vs. inferred facts, flag missing material information, resolve the applicable fiscal period and candidate Act (1961 vs 2025 + Rules), run hybrid corpus retrieval, and draft a source-grounded research note."
                   />
                 </section>
 
@@ -449,12 +570,12 @@ export function ResearchWorkspacePage() {
                         Responsible Research Safeguards
                       </h2>
                     </div>
-                    <span className="font-mono text-[11px] text-[#854D0E]">FR-03 / FR-04</span>
+                    <span className="font-mono text-[11px] text-[#854D0E]">FR-03 / FR-04 / FR-09</span>
                   </div>
                   <p className="mt-3 text-[13px] leading-[1.65] text-[#854D0E]">
-                    Inferred facts are never promoted silently to confirmed facts, and the temporal
-                    resolver never assumes the Income-tax Act, 2025 applies merely because a notice
-                    or proceeding date is after 1 April 2026.
+                    TaxLens never answers from pretrained memory when official corpus evidence is
+                    missing, never promotes inferred facts silently to confirmed facts, and always
+                    exposes exact excerpts and dates for professional review.
                   </p>
                 </section>
               </div>
@@ -463,80 +584,15 @@ export function ResearchWorkspacePage() {
         </div>
       </div>
 
-      {/* Right Collapsible Source Evidence Drawer (Preview Candidates) */}
+      {/* Right Collapsible Source Evidence Drawer (FR-10) */}
       {drawerOpen && (
-        <aside
-          id="source-evidence-drawer"
-          aria-label="Source evidence drawer"
-          className="w-full shrink-0 border-t border-[#E4E4E7] bg-[#FFFFFF] p-5 lg:w-80 lg:border-l lg:border-t-0 xl:w-96"
-        >
-          <div className="flex items-center justify-between border-b border-[#E4E4E7] pb-3">
-            <div className="flex items-center gap-2">
-              <BookOpen className="h-4 w-4 text-[#71717A]" aria-hidden="true" />
-              <h2 className="text-sm font-semibold text-[#09090B]">Corpus Preview</h2>
-            </div>
-            <span className="rounded border border-[#E4E4E7] bg-[#F4F4F5] px-2 py-0.5 font-mono text-[11px] text-[#52525B]">
-              {previewCandidates.length} preview{previewCandidates.length === 1 ? '' : 's'}
-            </span>
-          </div>
-
-          <div className="mt-4 space-y-3">
-            {previewDegradedReasons.length > 0 && (
-              <div className="rounded-md border border-[#EAB308]/35 bg-[#FEFCE8] p-3 text-[11px] leading-snug text-[#854D0E]">
-                <p className="font-semibold">Corpus preview limited</p>
-                <p className="mt-0.5">{previewDegradedReasons[0]}</p>
-              </div>
-            )}
-
-            {previewCandidates.length === 0 ? (
-              <EmptyState
-                title="No corpus preview candidates"
-                description="Dry-run matches from Phase 4's hybrid retriever will appear here once a query is analyzed and official documents are indexed in the corpus."
-              />
-            ) : (
-              previewCandidates.map((cand) => (
-                <article
-                  key={cand.chunkId}
-                  className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-3 text-xs"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-1.5">
-                    <span className="font-mono text-[11px] font-medium text-[#09090B]">
-                      {cand.identifier ?? cand.documentType}
-                    </span>
-                    <span className="rounded border border-[#D4D4D8] bg-[#FFFFFF] px-1.5 py-0.5 font-mono text-[10px] text-[#52525B]">
-                      T{cand.sourceTier} · {cand.dateMatchStatus}
-                    </span>
-                  </div>
-                  <p className="mt-1 font-medium text-[#09090B]">{cand.documentTitle}</p>
-                  <p className="mt-1.5 line-clamp-4 leading-relaxed text-[#52525B]">
-                    {cand.matchedText}
-                  </p>
-                  <div className="mt-2 flex items-center justify-between text-[11px] text-[#71717A]">
-                    <span className="font-mono">{cand.verificationStatus}</span>
-                    {cand.officialUrl && (
-                      <a
-                        href={cand.officialUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 font-medium text-[#09090B] hover:underline"
-                      >
-                        Source <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                      </a>
-                    )}
-                  </div>
-                </article>
-              ))
-            )}
-
-            <div className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-3.5 text-xs leading-relaxed text-[#52525B]">
-              <p className="font-medium text-[#09090B]">Evidence Integrity Rule</p>
-              <p className="mt-1">
-                Items listed above are unverified dry-run retrieval previews only — not verified
-                citations in a final answer. Claim-to-evidence verification connects in Phase 7.
-              </p>
-            </div>
-          </div>
-        </aside>
+        <EvidenceViewerDrawer
+          evidence={latestResult?.retrievedEvidence ?? []}
+          previewCandidates={previewCandidates}
+          previewDegradedReasons={previewDegradedReasons}
+          selectedEvidenceKey={selectedEvidenceKey}
+          onSelectEvidenceKey={handleSelectEvidenceKey}
+        />
       )}
     </div>
   );

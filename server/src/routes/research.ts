@@ -1,9 +1,10 @@
-import { Router } from 'express';
+import { Router, type Response } from 'express';
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import { requireAuth } from '../middleware/requireAuth.js';
 import { validateBody } from '../middleware/validateRequest.js';
 import { ResearchMessage, toResearchMessageDTO } from '../models/ResearchMessage.js';
+import { ResearchResult, toResearchResultDTO } from '../models/ResearchResult.js';
 import {
   ResearchSession,
   toResearchSessionDTO,
@@ -22,6 +23,10 @@ import {
   enrichTemporalResolutionWithCorpus,
   resolveTemporalApplicability,
 } from '../services/temporal/index.js';
+import {
+  executeResearchWorkflow,
+  type WorkflowStageEvent,
+} from '../services/workflow/index.js';
 import { AppError, asyncHandler } from '../utils/errors.js';
 
 export const researchRouter = Router();
@@ -44,6 +49,39 @@ const clarifyRequestSchema = z.object({
   proceedWithAssumptions: z.boolean().optional().default(false),
   includePreview: z.boolean().optional().default(true),
 });
+
+const runResearchRequestSchema = z.object({
+  proceedWithAssumptions: z.boolean().optional().default(false),
+  maxEvidenceChunks: z.number().int().min(1).max(20).optional(),
+  maxContextChars: z.number().int().min(1000).max(60000).optional(),
+});
+
+const executeResearchRequestSchema = z.object({
+  query: z
+    .string()
+    .trim()
+    .min(5, 'Research query must be at least 5 characters.')
+    .max(4000, 'Research query must not exceed 4,000 characters.'),
+  proceedWithAssumptions: z.boolean().optional().default(false),
+  maxEvidenceChunks: z.number().int().min(1).max(20).optional(),
+  maxContextChars: z.number().int().min(1000).max(60000).optional(),
+});
+
+function wantsSseStream(req: { headers: { accept?: string }; query: Record<string, unknown> }): boolean {
+  const accept = req.headers.accept ?? '';
+  return accept.includes('text/event-stream') || req.query.stream === 'true';
+}
+
+function initSseResponse(res: Response): void {
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+}
+
+function writeSseEvent(res: Response, eventName: string, data: unknown): void {
+  res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+}
 
 function determineSessionStatus(
   structuredQuery: StructuredQueryRepresentation,
@@ -306,8 +344,146 @@ researchRouter.post(
 );
 
 /**
+ * POST /api/research/execute
+ * Single-step Phase 6 entry point: runs Query Understanding + LangGraph workflow
+ * immediately if critical facts/dates are complete, or halts cleanly at AWAITING_CLARIFICATION.
+ * Supports Server-Sent Events when Accept: text/event-stream or ?stream=true.
+ */
+researchRouter.post(
+  '/execute',
+  validateBody(executeResearchRequestSchema),
+  asyncHandler(async (req, res) => {
+    const body = req.body as z.infer<typeof executeResearchRequestSchema>;
+    const stream = wantsSseStream(req);
+
+    if (stream) {
+      initSseResponse(res);
+    }
+
+    const onStageEvent = (event: WorkflowStageEvent) => {
+      if (stream) {
+        writeSseEvent(res, 'stage', event);
+      }
+    };
+
+    const output = await executeResearchWorkflow(
+      {
+        userId: req.user!.id,
+        rawQuery: body.query,
+        proceedWithAssumptions: body.proceedWithAssumptions,
+        maxEvidenceChunks: body.maxEvidenceChunks,
+        maxContextChars: body.maxContextChars,
+      },
+      { onStageEvent }
+    );
+
+    if (stream) {
+      writeSseEvent(res, output.providerError ? 'workflow_error' : 'result', output);
+      res.end();
+      return;
+    }
+
+    if (output.providerError && !output.result) {
+      const status = output.providerError.code === 'LLM_QUOTA_EXHAUSTED' ? 429 : 502;
+      res.status(status).json(output);
+      return;
+    }
+
+    res.status(200).json(output);
+  })
+);
+
+/**
+ * POST /api/research/:sessionId/run
+ * Executes the Phase 6 stateful LangGraph workflow for an analyzed or clarified session.
+ * Supports SSE live stage progress when Accept: text/event-stream or ?stream=true.
+ */
+researchRouter.post(
+  '/:sessionId/run',
+  validateBody(runResearchRequestSchema),
+  asyncHandler(async (req, res) => {
+    const sessionId = req.params.sessionId ?? '';
+    assertValidObjectId(sessionId, 'sessionId');
+    const userId = new mongoose.Types.ObjectId(req.user!.id);
+
+    const session = await ResearchSession.findOne({ _id: sessionId, userId });
+    if (!session) {
+      throw new AppError(404, 'NOT_FOUND', 'Research session not found.');
+    }
+
+    if (!session.activeStructuredQuery) {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        'Research session has no structured query yet. Call /api/research/analyze first.'
+      );
+    }
+
+    const body = req.body as z.infer<typeof runResearchRequestSchema>;
+    const stream = wantsSseStream(req);
+
+    if (stream) {
+      initSseResponse(res);
+    }
+
+    const onStageEvent = (event: WorkflowStageEvent) => {
+      if (stream) {
+        writeSseEvent(res, 'stage', event);
+      }
+    };
+
+    const output = await executeResearchWorkflow(
+      {
+        sessionId,
+        userId: req.user!.id,
+        proceedWithAssumptions: body.proceedWithAssumptions,
+        maxEvidenceChunks: body.maxEvidenceChunks,
+        maxContextChars: body.maxContextChars,
+      },
+      { onStageEvent }
+    );
+
+    if (stream) {
+      writeSseEvent(res, output.providerError ? 'workflow_error' : 'result', output);
+      res.end();
+      return;
+    }
+
+    res.status(200).json(output);
+  })
+);
+
+/**
+ * GET /api/research/:sessionId/results
+ * Returns all persisted ResearchResult runs for the session (newest first)
+ * including full retrievedEvidence provenance snapshots.
+ */
+researchRouter.get(
+  '/:sessionId/results',
+  asyncHandler(async (req, res) => {
+    const sessionId = req.params.sessionId ?? '';
+    assertValidObjectId(sessionId, 'sessionId');
+    const userId = new mongoose.Types.ObjectId(req.user!.id);
+
+    const session = await ResearchSession.findOne({ _id: sessionId, userId });
+    if (!session) {
+      throw new AppError(404, 'NOT_FOUND', 'Research session not found.');
+    }
+
+    const results = await ResearchResult.find({ sessionId: session._id }).sort({
+      runNumber: -1,
+    });
+
+    res.status(200).json({
+      sessionId: session.id ?? String(session._id),
+      results: results.map(toResearchResultDTO),
+    });
+  })
+);
+
+/**
  * GET /api/research/:sessionId
- * Reloads a saved ResearchSession and its ordered ResearchMessage history.
+ * Reloads a saved ResearchSession, its ordered ResearchMessage history, and latest ResearchResult.
  */
 researchRouter.get(
   '/:sessionId',
@@ -321,13 +497,17 @@ researchRouter.get(
       throw new AppError(404, 'NOT_FOUND', 'Research session not found.');
     }
 
-    const messages = await ResearchMessage.find({ sessionId: session._id }).sort({
-      createdAt: 1,
-    });
+    const [messages, latestResults] = await Promise.all([
+      ResearchMessage.find({ sessionId: session._id }).sort({ createdAt: 1 }),
+      ResearchResult.find({ sessionId: session._id }).sort({ runNumber: -1 }).limit(1),
+    ]);
+
+    const latestResult = latestResults[0] ? toResearchResultDTO(latestResults[0]) : null;
 
     res.status(200).json({
       session: toResearchSessionDTO(session),
       messages: messages.map(toResearchMessageDTO),
+      latestResult,
     });
   })
 );
