@@ -507,3 +507,25 @@ export interface ResearchResultsListResponse {
   sessionId: string;
   results: ResearchResultDTO[];
 }
+
+export interface ResearchHistoryItem {
+  id: string;
+  title: string;
+  originalQuery: string;
+  status: ResearchSessionStatus;
+  candidateActs: string[];
+  latestVerificationStatus: string | null;
+  sourceCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ResearchHistoryResponse {
+  items: ResearchHistoryItem[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}

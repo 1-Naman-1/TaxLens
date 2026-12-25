@@ -382,8 +382,9 @@ export function ResearchWorkspacePage() {
                   <p className="flex items-start gap-1.5 text-xs text-[#71717A]">
                     <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span>
-                      Privacy reminder: avoid entering identifiable client data (such as PAN,
-                      Aadhaar, or client names) unless necessary.
+                      Privacy notice: in live mode, query text is sent to Google Gemini API for
+                      analysis and embeddings. Do not enter identifiable client data (PAN, Aadhaar,
+                      or client names) unless necessary.
                     </span>
                   </p>
                   <button
@@ -498,6 +499,7 @@ export function ResearchWorkspacePage() {
               {latestResult && (
                 <ResearchAnswerView
                   result={latestResult}
+                  sessionId={sessionId ?? undefined}
                   selectedEvidenceKey={selectedEvidenceKey}
                   onSelectEvidenceKey={handleSelectEvidenceKey}
                 />

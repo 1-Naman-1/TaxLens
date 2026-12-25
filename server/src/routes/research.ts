@@ -1,4 +1,5 @@
 import { Router, type Response } from 'express';
+import rateLimit from 'express-rate-limit';
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import { requireAuth } from '../middleware/requireAuth.js';
@@ -6,10 +7,16 @@ import { validateBody } from '../middleware/validateRequest.js';
 import { ResearchMessage, toResearchMessageDTO } from '../models/ResearchMessage.js';
 import { ResearchResult, toResearchResultDTO } from '../models/ResearchResult.js';
 import {
+  RESEARCH_SESSION_STATUSES,
   ResearchSession,
   toResearchSessionDTO,
   type ResearchSessionStatus,
 } from '../models/ResearchSession.js';
+import { UsageRecord } from '../models/UsageRecord.js';
+import {
+  buildPdfFilename,
+  generateResearchReportPdf,
+} from '../services/export/index.js';
 import {
   analyzeQueryWithLlm,
   buildResearchQueryPlan,
@@ -23,6 +30,7 @@ import {
   enrichTemporalResolutionWithCorpus,
   resolveTemporalApplicability,
 } from '../services/temporal/index.js';
+import { setCurrentUsageSessionId } from '../services/usage/index.js';
 import {
   executeResearchWorkflow,
   type WorkflowStageEvent,
@@ -67,6 +75,89 @@ const executeResearchRequestSchema = z.object({
   maxContextChars: z.number().int().min(1000).max(60000).optional(),
 });
 
+const historyQuerySchema = z.object({
+  search: z.string().trim().max(200).optional(),
+  status: z.enum(RESEARCH_SESSION_STATUSES).optional(),
+  actFilter: z.string().trim().max(120).optional(),
+  page: z.coerce.number().int().min(1).max(1000).optional().default(1),
+  limit: z.coerce.number().int().min(1).max(100).optional().default(20),
+});
+
+const renameSessionSchema = z.object({
+  title: z
+    .string()
+    .trim()
+    .min(1, 'Title cannot be empty.')
+    .max(200, 'Title must not exceed 200 characters.'),
+});
+
+const bulkDeleteHistorySchema = z.object({
+  confirm: z.literal('DELETE_ALL_RESEARCH', {
+    errorMap: () => ({
+      message: 'Confirmation must equal "DELETE_ALL_RESEARCH" to delete all research history.',
+    }),
+  }),
+});
+
+const researchActionRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 60,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user?.id ?? req.ip ?? 'anonymous',
+  handler: (_req, _res, next) => {
+    next(
+      new AppError(
+        429,
+        'RATE_LIMITED',
+        'Research request rate limit reached. Free-tier AI quotas are limited — please wait a few minutes before retrying.'
+      )
+    );
+  },
+});
+
+const exportPdfRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user?.id ?? req.ip ?? 'anonymous',
+  handler: (_req, _res, next) => {
+    next(
+      new AppError(
+        429,
+        'RATE_LIMITED',
+        'Too many PDF export requests. Please wait a moment and try again.'
+      )
+    );
+  },
+});
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function truncatePreview(text: string, maxLen = 200): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, maxLen - 3).trim()}...`;
+}
+
+function extractCandidateActsFromSession(session: {
+  activeTemporalResolution?: Record<string, unknown> | null;
+}): string[] {
+  const raw = session.activeTemporalResolution?.candidateLegislation;
+  if (!Array.isArray(raw)) return [];
+  const names = raw
+    .map((item) =>
+      item && typeof item === 'object' && 'actOrRulesName' in item
+        ? String((item as { actOrRulesName?: unknown }).actOrRulesName ?? '').trim()
+        : ''
+    )
+    .filter(Boolean);
+  return Array.from(new Set(names));
+}
+
 function wantsSseStream(req: { headers: { accept?: string }; query: Record<string, unknown> }): boolean {
   const accept = req.headers.accept ?? '';
   return accept.includes('text/event-stream') || req.query.stream === 'true';
@@ -109,16 +200,152 @@ function assertValidObjectId(rawId: string, label: string): void {
 researchRouter.use(requireAuth);
 
 /**
+ * GET /api/research/history
+ * Lists saved ResearchSession records owned by the user with search, status/act filters,
+ * pagination, and lightweight summary card metadata (FR-12).
+ */
+researchRouter.get(
+  '/history',
+  asyncHandler(async (req, res) => {
+    const parsed = historyQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      throw new AppError(
+        400,
+        'VALIDATION_ERROR',
+        'Invalid history query parameters.',
+        parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message }))
+      );
+    }
+
+    const { search, status, actFilter, page, limit } = parsed.data;
+    const userId = new mongoose.Types.ObjectId(req.user!.id);
+    const filter: Record<string, unknown> = { userId };
+
+    if (status) {
+      filter.status = status;
+    }
+    if (search) {
+      const rx = new RegExp(escapeRegex(search), 'i');
+      filter.$or = [{ title: rx }, { originalQuery: rx }];
+    }
+
+    const allSessions = await ResearchSession.find(filter).sort({ updatedAt: -1 });
+
+    // Optional actFilter matched against candidateLegislation act names
+    const filteredSessions = actFilter
+      ? allSessions.filter((s) =>
+          extractCandidateActsFromSession(s).some((name) =>
+            name.toLowerCase().includes(actFilter.toLowerCase())
+          )
+        )
+      : allSessions;
+
+    const total = filteredSessions.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const startIdx = (page - 1) * limit;
+    const pageSessions = filteredSessions.slice(startIdx, startIdx + limit);
+
+    const sessionIds = pageSessions.map((s) => s._id);
+    const latestResults =
+      sessionIds.length > 0
+        ? await ResearchResult.find({ sessionId: { $in: sessionIds } }).sort({ runNumber: -1 })
+        : [];
+
+    const latestBySession = new Map<string, (typeof latestResults)[number]>();
+    for (const r of latestResults) {
+      const sid = String(r.sessionId);
+      if (!latestBySession.has(sid)) {
+        latestBySession.set(sid, r);
+      }
+    }
+
+    const items = pageSessions.map((s) => {
+      const sid = s.id ?? String(s._id);
+      const latest = latestBySession.get(sid);
+      const latestVerificationStatus = latest
+        ? latest.verificationResults?.overallStatus ?? latest.status
+        : null;
+      const sourceCount = latest ? (latest.retrievedEvidence?.length ?? 0) : 0;
+
+      return {
+        id: sid,
+        title: s.title,
+        originalQuery: truncatePreview(s.originalQuery, 200),
+        status: s.status,
+        candidateActs: extractCandidateActsFromSession(s),
+        latestVerificationStatus,
+        sourceCount,
+        createdAt: s.createdAt,
+        updatedAt: s.updatedAt,
+      };
+    });
+
+    res.status(200).json({
+      items,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages,
+      },
+    });
+  })
+);
+
+/**
+ * DELETE /api/research/history
+ * Bulk deletion control for Settings (Section 11.2 G & 12.2).
+ * Requires explicit confirmation payload { confirm: "DELETE_ALL_RESEARCH" }.
+ */
+researchRouter.delete(
+  '/history',
+  validateBody(bulkDeleteHistorySchema),
+  asyncHandler(async (req, res) => {
+    const userId = new mongoose.Types.ObjectId(req.user!.id);
+    const sessions = await ResearchSession.find({ userId }).select('_id');
+    const sessionIds = sessions.map((s) => s._id);
+
+    const [deletedMessages, deletedResults, deletedSessions] = await Promise.all([
+      sessionIds.length > 0
+        ? ResearchMessage.deleteMany({ sessionId: { $in: sessionIds } })
+        : { deletedCount: 0 },
+      sessionIds.length > 0
+        ? ResearchResult.deleteMany({ sessionId: { $in: sessionIds } })
+        : { deletedCount: 0 },
+      ResearchSession.deleteMany({ userId }),
+    ]);
+
+    if (sessionIds.length > 0 && typeof UsageRecord.updateMany === 'function') {
+      await UsageRecord.updateMany(
+        { userId, sessionId: { $in: sessionIds } },
+        { $set: { sessionId: null } }
+      ).catch(() => undefined);
+    }
+
+    res.status(200).json({
+      deletedSessions: deletedSessions.deletedCount ?? sessionIds.length,
+      deletedMessages: deletedMessages.deletedCount ?? 0,
+      deletedResults: deletedResults.deletedCount ?? 0,
+    });
+  })
+);
+
+/**
  * POST /api/research/analyze
  * Phase 5 intake: runs Query Understanding + Fact Extraction, Deterministic Temporal Resolution
  * with corpus enrichment, and Research Query Planning. Does NOT generate a final LLM legal answer.
  */
 researchRouter.post(
   '/analyze',
+  researchActionRateLimiter,
   validateBody(analyzeRequestSchema),
   asyncHandler(async (req, res) => {
     const body = req.body as z.infer<typeof analyzeRequestSchema>;
     const userId = new mongoose.Types.ObjectId(req.user!.id);
+
+    if (body.sessionId) {
+      setCurrentUsageSessionId(body.sessionId);
+    }
 
     // Execute LLM extraction BEFORE mutating session state so provider errors never corrupt DB.
     const extraction = await analyzeQueryWithLlm(body.query);
@@ -191,6 +418,8 @@ researchRouter.post(
       });
       await clarMsg.save();
     }
+
+    setCurrentUsageSessionId(session.id ?? String(session._id));
 
     const preview = body.includePreview
       ? await previewQueryPlanCandidates(queryPlan)
@@ -351,6 +580,7 @@ researchRouter.post(
  */
 researchRouter.post(
   '/execute',
+  researchActionRateLimiter,
   validateBody(executeResearchRequestSchema),
   asyncHandler(async (req, res) => {
     const body = req.body as z.infer<typeof executeResearchRequestSchema>;
@@ -400,6 +630,7 @@ researchRouter.post(
  */
 researchRouter.post(
   '/:sessionId/run',
+  researchActionRateLimiter,
   validateBody(runResearchRequestSchema),
   asyncHandler(async (req, res) => {
     const sessionId = req.params.sessionId ?? '';
@@ -477,6 +708,130 @@ researchRouter.get(
     res.status(200).json({
       sessionId: session.id ?? String(session._id),
       results: results.map(toResearchResultDTO),
+    });
+  })
+);
+
+/**
+ * GET /api/research/:sessionId/export/pdf
+ * Exports the latest (or ?resultId=...) ResearchResult + ResearchSession as a printable PDF (FR-13).
+ */
+researchRouter.get(
+  '/:sessionId/export/pdf',
+  exportPdfRateLimiter,
+  asyncHandler(async (req, res) => {
+    const sessionId = req.params.sessionId ?? '';
+    assertValidObjectId(sessionId, 'sessionId');
+    const userId = new mongoose.Types.ObjectId(req.user!.id);
+
+    const session = await ResearchSession.findOne({ _id: sessionId, userId });
+    if (!session) {
+      throw new AppError(404, 'NOT_FOUND', 'Research session not found.');
+    }
+
+    const requestedResultId =
+      typeof req.query.resultId === 'string' && req.query.resultId.trim()
+        ? req.query.resultId.trim()
+        : null;
+
+    let resultDoc;
+    if (requestedResultId) {
+      assertValidObjectId(requestedResultId, 'resultId');
+      resultDoc = await ResearchResult.findOne({
+        _id: requestedResultId,
+        sessionId: session._id,
+      });
+    } else {
+      const latest = await ResearchResult.find({ sessionId: session._id })
+        .sort({ runNumber: -1 })
+        .limit(1);
+      resultDoc = latest[0] ?? null;
+    }
+
+    if (!resultDoc) {
+      throw new AppError(
+        404,
+        'NOT_FOUND',
+        'No completed research result is available to export for this session.'
+      );
+    }
+
+    const pdfBuffer = await generateResearchReportPdf({
+      session: toResearchSessionDTO(session),
+      result: toResearchResultDTO(resultDoc),
+    });
+
+    const filename = buildPdfFilename(session.title);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Length', String(pdfBuffer.byteLength));
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.status(200).send(pdfBuffer);
+  })
+);
+
+/**
+ * PATCH /api/research/:sessionId
+ * Renames a saved research session's title cleanly (FR-12).
+ */
+researchRouter.patch(
+  '/:sessionId',
+  validateBody(renameSessionSchema),
+  asyncHandler(async (req, res) => {
+    const sessionId = req.params.sessionId ?? '';
+    assertValidObjectId(sessionId, 'sessionId');
+    const userId = new mongoose.Types.ObjectId(req.user!.id);
+    const { title } = req.body as z.infer<typeof renameSessionSchema>;
+
+    const session = await ResearchSession.findOne({ _id: sessionId, userId });
+    if (!session) {
+      throw new AppError(404, 'NOT_FOUND', 'Research session not found.');
+    }
+
+    session.title = title;
+    await session.save();
+
+    res.status(200).json({
+      session: toResearchSessionDTO(session),
+    });
+  })
+);
+
+/**
+ * DELETE /api/research/:sessionId
+ * Cascading delete of a single ResearchSession along with its messages & results,
+ * unlinking UsageRecord.sessionId references so aggregate usage stays consistent (FR-12).
+ */
+researchRouter.delete(
+  '/:sessionId',
+  asyncHandler(async (req, res) => {
+    const sessionId = req.params.sessionId ?? '';
+    assertValidObjectId(sessionId, 'sessionId');
+    const userId = new mongoose.Types.ObjectId(req.user!.id);
+
+    const session = await ResearchSession.findOne({ _id: sessionId, userId });
+    if (!session) {
+      throw new AppError(404, 'NOT_FOUND', 'Research session not found.');
+    }
+
+    const [deletedMessages, deletedResults] = await Promise.all([
+      ResearchMessage.deleteMany({ sessionId: session._id }),
+      ResearchResult.deleteMany({ sessionId: session._id }),
+    ]);
+
+    if (typeof UsageRecord.updateMany === 'function') {
+      await UsageRecord.updateMany(
+        { userId, sessionId: session._id },
+        { $set: { sessionId: null } }
+      ).catch(() => undefined);
+    }
+
+    await ResearchSession.deleteOne({ _id: session._id, userId });
+
+    res.status(200).json({
+      deletedSessionId: session.id ?? String(session._id),
+      deletedMessages: deletedMessages.deletedCount ?? 0,
+      deletedResults: deletedResults.deletedCount ?? 0,
     });
   })
 );

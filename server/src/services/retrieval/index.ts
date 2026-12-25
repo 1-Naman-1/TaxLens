@@ -41,3 +41,14 @@ export {
   type DocumentIndexingSummary,
   type IndexDocumentOptions,
 } from './indexer.js';
+export {
+  DEFAULT_RETRIEVAL_CACHE_MAX_ENTRIES,
+  DEFAULT_RETRIEVAL_CACHE_TTL_MS,
+  RetrievalLruCache,
+  buildRetrievalCacheKey,
+  computeCorpusVersionSignature,
+  getRetrievalCacheStats,
+  globalRetrievalCache,
+  invalidateRetrievalCache,
+  type RetrievalCacheStats,
+} from './retrievalCache.js';

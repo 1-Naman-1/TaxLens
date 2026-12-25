@@ -13,7 +13,9 @@ import { ingestionJobsRouter } from './routes/ingestionJobs.js';
 import { provisionsRouter } from './routes/provisions.js';
 import { researchRouter } from './routes/research.js';
 import { retrievalRouter } from './routes/retrieval.js';
+import { settingsRouter } from './routes/settings.js';
 import { sourcesRouter } from './routes/sources.js';
+import { runWithUsageContext } from './services/usage/index.js';
 import { AppError } from './utils/errors.js';
 
 /**
@@ -68,12 +70,22 @@ export function createApp(): Express {
   // Guard any other /api/* paths by default so unauthenticated routes cannot slip in
   app.use('/api', requireAuth);
 
-  // Protected Phase 2, Phase 3, Phase 4 & Phase 5 routes
+  // Attribute downstream AI/embedding UsageRecord entries to the authenticated user
+  app.use('/api', (req, _res, next) => {
+    if (req.user?.id) {
+      runWithUsageContext({ userId: req.user.id }, () => next());
+      return;
+    }
+    next();
+  });
+
+  // Protected Phase 2–8 routes
   app.use('/api/sources', sourcesRouter);
   app.use('/api/ingestion-jobs', ingestionJobsRouter);
   app.use('/api/provisions', provisionsRouter);
   app.use('/api/retrieval', retrievalRouter);
   app.use('/api/research', researchRouter);
+  app.use('/api/settings', settingsRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

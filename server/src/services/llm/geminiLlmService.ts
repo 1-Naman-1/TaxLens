@@ -5,6 +5,11 @@ import type {
   LlmStructuredRequest,
 } from '../interfaces/index.js';
 import { log } from '../../utils/logger.js';
+import {
+  classifyErrorToUsageStatus,
+  mapSchemaNameToOperationType,
+  recordUsage,
+} from '../usage/index.js';
 import { LlmServiceError } from './errors.js';
 
 export interface GeminiLlmOptions {
@@ -102,6 +107,8 @@ export class GeminiLlmService implements LlmService {
   async generateStructured<T>(
     request: LlmStructuredRequest<T>
   ): Promise<LlmGenerationResult<T>> {
+    const startedAt = Date.now();
+    const operationType = mapSchemaNameToOperationType(request.schemaName);
     let prompt = request.prompt;
     let totalInputTokens = 0;
     let totalOutputTokens = 0;
@@ -110,72 +117,106 @@ export class GeminiLlmService implements LlmService {
     // Allow at most one retry specifically for malformed JSON / schema validation failure.
     const maxFormatAttempts = 2;
 
-    for (let formatAttempt = 0; formatAttempt < maxFormatAttempts; formatAttempt++) {
-      const response = await this.invokeWithRetry(prompt, request.systemInstruction, request.temperature);
+    try {
+      for (let formatAttempt = 0; formatAttempt < maxFormatAttempts; formatAttempt++) {
+        const response = await this.invokeWithRetry(prompt, request.systemInstruction, request.temperature);
 
-      if (response.inputTokens !== null || response.outputTokens !== null) {
-        hasTokenCounts = true;
-        totalInputTokens += response.inputTokens ?? 0;
-        totalOutputTokens += response.outputTokens ?? 0;
-      }
-
-      const jsonText = extractJsonText(response.text);
-      let parsedJson: unknown;
-      try {
-        parsedJson = JSON.parse(jsonText);
-      } catch (parseErr) {
-        if (formatAttempt === 0) {
-          log('warn', 'Gemini returned malformed JSON; retrying once with corrective instruction', {
-            schemaName: request.schemaName,
-            model: this.model,
-            error: parseErr instanceof Error ? parseErr.message : String(parseErr),
-          });
-          prompt = `${request.prompt}\n\nIMPORTANT: Your previous response was not valid JSON (${parseErr instanceof Error ? parseErr.message : 'parse error'}). Return ONLY a single valid JSON object matching the required schema, with no markdown fences or extra commentary.`;
-          continue;
+        if (response.inputTokens !== null || response.outputTokens !== null) {
+          hasTokenCounts = true;
+          totalInputTokens += response.inputTokens ?? 0;
+          totalOutputTokens += response.outputTokens ?? 0;
         }
-        throw new LlmServiceError(
-          502,
-          'LLM_INVALID_OUTPUT',
-          `Gemini returned malformed JSON for schema "${request.schemaName}" after retry.`,
-          { schemaName: request.schemaName, model: this.model }
-        );
-      }
 
-      const validated = request.schema.safeParse(parsedJson);
-      if (!validated.success) {
-        const issues = validated.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
-        if (formatAttempt === 0) {
-          log('warn', 'Gemini JSON failed schema validation; retrying once', {
-            schemaName: request.schemaName,
-            model: this.model,
-            issues,
-          });
-          prompt = `${request.prompt}\n\nIMPORTANT: Your previous JSON response failed schema validation: ${issues}. Fix these exact fields and return ONLY a single valid JSON object matching the required schema.`;
-          continue;
+        const jsonText = extractJsonText(response.text);
+        let parsedJson: unknown;
+        try {
+          parsedJson = JSON.parse(jsonText);
+        } catch (parseErr) {
+          if (formatAttempt === 0) {
+            log('warn', 'Gemini returned malformed JSON; retrying once with corrective instruction', {
+              schemaName: request.schemaName,
+              model: this.model,
+              error: parseErr instanceof Error ? parseErr.message : String(parseErr),
+            });
+            prompt = `${request.prompt}\n\nIMPORTANT: Your previous response was not valid JSON (${parseErr instanceof Error ? parseErr.message : 'parse error'}). Return ONLY a single valid JSON object matching the required schema, with no markdown fences or extra commentary.`;
+            continue;
+          }
+          throw new LlmServiceError(
+            502,
+            'LLM_INVALID_OUTPUT',
+            `Gemini returned malformed JSON for schema "${request.schemaName}" after retry.`,
+            { schemaName: request.schemaName, model: this.model }
+          );
         }
-        throw new LlmServiceError(
-          502,
-          'LLM_INVALID_OUTPUT',
-          `Gemini response failed validation for schema "${request.schemaName}" after retry.`,
-          { schemaName: request.schemaName, model: this.model, issues: validated.error.issues }
-        );
-      }
 
-      return {
-        data: validated.data,
-        usage: {
-          inputTokens: hasTokenCounts ? totalInputTokens : null,
-          outputTokens: hasTokenCounts ? totalOutputTokens : null,
+        const validated = request.schema.safeParse(parsedJson);
+        if (!validated.success) {
+          const issues = validated.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
+          if (formatAttempt === 0) {
+            log('warn', 'Gemini JSON failed schema validation; retrying once', {
+              schemaName: request.schemaName,
+              model: this.model,
+              issues,
+            });
+            prompt = `${request.prompt}\n\nIMPORTANT: Your previous JSON response failed schema validation: ${issues}. Fix these exact fields and return ONLY a single valid JSON object matching the required schema.`;
+            continue;
+          }
+          throw new LlmServiceError(
+            502,
+            'LLM_INVALID_OUTPUT',
+            `Gemini response failed validation for schema "${request.schemaName}" after retry.`,
+            { schemaName: request.schemaName, model: this.model, issues: validated.error.issues }
+          );
+        }
+
+        const inputTokens = hasTokenCounts ? totalInputTokens : null;
+        const outputTokens = hasTokenCounts ? totalOutputTokens : null;
+
+        void recordUsage({
+          provider: this.provider,
           model: this.model,
-        },
-      };
-    }
+          operationType,
+          inputTokens,
+          outputTokens,
+          requestStatus: 'SUCCESS',
+          durationMs: Date.now() - startedAt,
+          errorCode: null,
+          estimatedCostInr: null,
+          estimatedCostUsd: null,
+        });
 
-    throw new LlmServiceError(
-      502,
-      'LLM_INVALID_OUTPUT',
-      `Unable to produce valid structured output for "${request.schemaName}".`
-    );
+        return {
+          data: validated.data,
+          usage: {
+            inputTokens,
+            outputTokens,
+            model: this.model,
+          },
+        };
+      }
+
+      throw new LlmServiceError(
+        502,
+        'LLM_INVALID_OUTPUT',
+        `Unable to produce valid structured output for "${request.schemaName}".`
+      );
+    } catch (err) {
+      const code = err instanceof LlmServiceError ? err.code : 'LLM_PROVIDER_ERROR';
+      const classified = classifyErrorToUsageStatus(code, err);
+      void recordUsage({
+        provider: this.provider,
+        model: this.model,
+        operationType,
+        inputTokens: hasTokenCounts ? totalInputTokens : null,
+        outputTokens: hasTokenCounts ? totalOutputTokens : null,
+        requestStatus: classified.requestStatus,
+        durationMs: Date.now() - startedAt,
+        errorCode: classified.errorCode,
+        estimatedCostInr: null,
+        estimatedCostUsd: null,
+      });
+      throw err;
+    }
   }
 
   private async invokeWithRetry(

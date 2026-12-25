@@ -40,6 +40,21 @@ export function errorHandler(
     return;
   }
 
+  // Handle oversized JSON payloads cleanly (body-parser / express.json)
+  if (
+    typeof err === 'object' &&
+    err !== null &&
+    ('type' in err && (err as { type?: string }).type === 'entity.too.large')
+  ) {
+    res.status(413).json({
+      error: {
+        code: 'PAYLOAD_TOO_LARGE',
+        message: 'Request payload exceeds the maximum allowed size.',
+      },
+    });
+    return;
+  }
+
   log('error', 'unhandled_server_error', {
     error: err instanceof Error ? err : new Error(String(err)),
   });

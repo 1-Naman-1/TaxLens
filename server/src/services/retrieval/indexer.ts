@@ -19,6 +19,7 @@ import {
   dateToUtcStartTs,
 } from '../vector/index.js';
 import { chunkProvisionVersion, type GeneratedChunk } from './chunker.js';
+import { invalidateRetrievalCache } from './retrievalCache.js';
 
 export interface IndexDocumentOptions {
   forceReembed?: boolean;
@@ -403,6 +404,9 @@ export async function indexLegalDocument(
     }
   }
 
+  // Invalidate retrieval cache whenever a document's chunks/embeddings change
+  invalidateRetrievalCache();
+
   const durationMs = Date.now() - startedAt;
   log('info', 'Completed document retrieval indexing', {
     legalDocumentId: docIdStr,
@@ -484,6 +488,8 @@ export async function rebuildCorpusEmbeddings(
       });
     }
   }
+
+  invalidateRetrievalCache();
 
   return {
     documentsProcessed: docs.length,

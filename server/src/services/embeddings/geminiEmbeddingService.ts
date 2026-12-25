@@ -6,6 +6,7 @@ import type {
   LlmTokenUsage,
 } from '../interfaces/index.js';
 import { log } from '../../utils/logger.js';
+import { classifyErrorToUsageStatus, recordUsage } from '../usage/index.js';
 import { EmbeddingServiceError } from './errors.js';
 
 export interface GeminiEmbeddingOptions {
@@ -117,29 +118,62 @@ export class GeminiEmbeddingService implements EmbeddingService {
       };
     }
 
-    const allVectors: number[][] = [];
-    for (let offset = 0; offset < texts.length; offset += this.batchSize) {
-      const batch = texts.slice(offset, offset + this.batchSize);
-      const batchVectors = await this.embedBatchWithRetry(batch, 'RETRIEVAL_DOCUMENT');
-      allVectors.push(...batchVectors);
+    const startedAt = Date.now();
+    const estimatedInputTokens = estimateTokens(texts);
+    try {
+      const allVectors: number[][] = [];
+      for (let offset = 0; offset < texts.length; offset += this.batchSize) {
+        const batch = texts.slice(offset, offset + this.batchSize);
+        const batchVectors = await this.embedBatchWithRetry(batch, 'RETRIEVAL_DOCUMENT');
+        allVectors.push(...batchVectors);
 
-      if (offset + this.batchSize < texts.length && this.batchDelayMs > 0) {
-        await sleep(this.batchDelayMs);
+        if (offset + this.batchSize < texts.length && this.batchDelayMs > 0) {
+          await sleep(this.batchDelayMs);
+        }
       }
+
+      const usage: LlmTokenUsage = {
+        inputTokens: estimatedInputTokens,
+        outputTokens: 0,
+        model: this.model,
+      };
+
+      void recordUsage({
+        provider: this.provider,
+        model: this.model,
+        operationType: 'EMBEDDING_DOCUMENT',
+        inputTokens: usage.inputTokens,
+        outputTokens: 0,
+        requestStatus: 'SUCCESS',
+        durationMs: Date.now() - startedAt,
+        errorCode: null,
+        estimatedCostInr: null,
+        estimatedCostUsd: null,
+      });
+
+      return {
+        vectors: allVectors,
+        model: this.model,
+        dimensions: allVectors[0]?.length ?? this.dimensions,
+        usage,
+      };
+    } catch (err) {
+      const code = err instanceof EmbeddingServiceError ? err.code : 'EMBEDDING_PROVIDER_ERROR';
+      const classified = classifyErrorToUsageStatus(code, err);
+      void recordUsage({
+        provider: this.provider,
+        model: this.model,
+        operationType: 'EMBEDDING_DOCUMENT',
+        inputTokens: null,
+        outputTokens: null,
+        requestStatus: classified.requestStatus,
+        durationMs: Date.now() - startedAt,
+        errorCode: classified.errorCode,
+        estimatedCostInr: null,
+        estimatedCostUsd: null,
+      });
+      throw err;
     }
-
-    const usage: LlmTokenUsage = {
-      inputTokens: estimateTokens(texts),
-      outputTokens: 0,
-      model: this.model,
-    };
-
-    return {
-      vectors: allVectors,
-      model: this.model,
-      dimensions: allVectors[0]?.length ?? this.dimensions,
-      usage,
-    };
   }
 
   async embedQuery(
@@ -154,26 +188,59 @@ export class GeminiEmbeddingService implements EmbeddingService {
       );
     }
 
-    const vectors = await this.embedBatchWithRetry([trimmed], 'RETRIEVAL_QUERY');
-    const vector = vectors[0];
-    if (!vector || vector.length === 0) {
-      throw new EmbeddingServiceError(
-        502,
-        'EMBEDDING_PROVIDER_ERROR',
-        'Gemini returned an empty embedding vector for the query.'
-      );
-    }
+    const startedAt = Date.now();
+    try {
+      const vectors = await this.embedBatchWithRetry([trimmed], 'RETRIEVAL_QUERY');
+      const vector = vectors[0];
+      if (!vector || vector.length === 0) {
+        throw new EmbeddingServiceError(
+          502,
+          'EMBEDDING_PROVIDER_ERROR',
+          'Gemini returned an empty embedding vector for the query.'
+        );
+      }
 
-    return {
-      vector,
-      model: this.model,
-      dimensions: vector.length,
-      usage: {
-        inputTokens: estimateTokens([trimmed]),
-        outputTokens: 0,
+      const inputTokens = estimateTokens([trimmed]);
+      void recordUsage({
+        provider: this.provider,
         model: this.model,
-      },
-    };
+        operationType: 'EMBEDDING_QUERY',
+        inputTokens,
+        outputTokens: 0,
+        requestStatus: 'SUCCESS',
+        durationMs: Date.now() - startedAt,
+        errorCode: null,
+        estimatedCostInr: null,
+        estimatedCostUsd: null,
+      });
+
+      return {
+        vector,
+        model: this.model,
+        dimensions: vector.length,
+        usage: {
+          inputTokens,
+          outputTokens: 0,
+          model: this.model,
+        },
+      };
+    } catch (err) {
+      const code = err instanceof EmbeddingServiceError ? err.code : 'EMBEDDING_PROVIDER_ERROR';
+      const classified = classifyErrorToUsageStatus(code, err);
+      void recordUsage({
+        provider: this.provider,
+        model: this.model,
+        operationType: 'EMBEDDING_QUERY',
+        inputTokens: null,
+        outputTokens: null,
+        requestStatus: classified.requestStatus,
+        durationMs: Date.now() - startedAt,
+        errorCode: classified.errorCode,
+        estimatedCostInr: null,
+        estimatedCostUsd: null,
+      });
+      throw err;
+    }
   }
 
   private async embedBatchWithRetry(

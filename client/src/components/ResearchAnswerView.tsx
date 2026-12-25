@@ -4,13 +4,16 @@ import {
   CalendarClock,
   ChevronDown,
   ChevronRight,
+  Download,
   ExternalLink,
   FileText,
+  Loader2,
   Scale,
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
 import { useState } from 'react';
+import { downloadResearchReportPdf } from '../api/research';
 import type {
   ClaimAuditItem,
   ReasoningBasisType,
@@ -21,6 +24,7 @@ import type {
 
 interface ResearchAnswerViewProps {
   result: ResearchResultDTO;
+  sessionId?: string;
   selectedEvidenceKey: string | null;
   onSelectEvidenceKey: (evidenceKey: string) => void;
 }
@@ -192,10 +196,27 @@ function renderShortAnswerWithCitations(
 
 export function ResearchAnswerView({
   result,
+  sessionId,
   selectedEvidenceKey,
   onSelectEvidenceKey,
 }: ResearchAnswerViewProps) {
   const [auditExpanded, setAuditExpanded] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  const handleExportPdf = async () => {
+    const targetSessionId = sessionId ?? result.sessionId;
+    if (!targetSessionId) return;
+    setExportingPdf(true);
+    setExportError(null);
+    try {
+      await downloadResearchReportPdf(targetSessionId, result.id);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'PDF export failed.');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
 
   const ans = result.structuredAnswer;
   const evidenceByKey = new Map<string, RetrievedEvidenceItem>(
@@ -244,10 +265,34 @@ export function ResearchAnswerView({
             {result.executionMeta.retrievalAttempts === 1 ? '' : 's'} · {result.executionMeta.durationMs}ms
           </span>
         </div>
-        <span className="font-mono text-[10px] text-[#71717A]">
-          {vr.stage}
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="font-mono text-[10px] text-[#71717A]">
+            {vr.stage}
+          </span>
+          <button
+            type="button"
+            onClick={() => void handleExportPdf()}
+            disabled={exportingPdf}
+            className="inline-flex items-center gap-1 rounded border border-[#D4D4D8] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#09090B] hover:bg-[#F4F4F5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900 disabled:opacity-60"
+          >
+            {exportingPdf ? (
+              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+            ) : (
+              <Download className="h-3 w-3" aria-hidden="true" />
+            )}
+            <span>Export PDF</span>
+          </button>
+        </div>
       </div>
+
+      {exportError && (
+        <div
+          role="alert"
+          className="rounded-md border border-[#FCA5A5] bg-[#FEF2F2] px-3 py-2 text-xs text-[#991B1B]"
+        >
+          {exportError}
+        </div>
+      )}
 
       {/* Honest Verification Status Banner & Expandable Audit (NO misleading green verified badge) */}
       <section

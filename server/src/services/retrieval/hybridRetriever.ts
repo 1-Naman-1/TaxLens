@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { getEnv } from '../../config/env.js';
 import {
   DocumentChunk,
@@ -31,6 +32,12 @@ import {
 } from '../vector/index.js';
 import { createKeywordSearchService } from './bm25.js';
 import { DeterministicLegalReranker } from './reranker.js';
+import {
+  buildRetrievalCacheKey,
+  computeCorpusVersionSignature,
+  globalRetrievalCache,
+  type RetrievalLruCache,
+} from './retrievalCache.js';
 import { doesIdentifierMatch, extractExplicitQueryIdentifiers } from './tokenizer.js';
 
 /**
@@ -108,6 +115,7 @@ export interface HybridRetrievalResult {
   maxContextChars: number;
   degraded: boolean;
   degradedReasons: string[];
+  cacheHit?: boolean;
   providers: {
     embeddingModel: string | null;
     vectorStore: string;
@@ -128,6 +136,8 @@ export interface HybridRetrieverDeps {
   defaultTopK?: number;
   maxTopK?: number;
   maxContextChars?: number;
+  /** Optional cache instance or false to bypass caching. Defaults to globalRetrievalCache. */
+  cache?: RetrievalLruCache | false;
 }
 
 export interface HybridSearchRequest {
@@ -192,6 +202,37 @@ export class HybridLegalRetriever {
     const filters: RetrievalFilters = request.filters ?? {};
     const detectedIdentifiers = extractExplicitQueryIdentifiers(request.query);
     const candidatePoolLimit = Math.max(topK * 3, 24);
+
+    // Safe LRU + TTL retrieval cache (FR-15), automatically invalidated on corpus changes.
+    // Enabled globally when connected to MongoDB, or whenever an explicit cache instance is injected.
+    const cache =
+      this.deps.cache === false
+        ? null
+        : this.deps.cache !== undefined
+          ? this.deps.cache
+          : mongoose.connection.readyState === 1
+            ? globalRetrievalCache
+            : null;
+    let cacheKey: string | null = null;
+    if (cache) {
+      const corpusVersion = await computeCorpusVersionSignature(cache);
+      cacheKey = buildRetrievalCacheKey({
+        query: request.query,
+        filters,
+        topK,
+        expandParentContext,
+        maxContextChars,
+        corpusVersion,
+      });
+      const cached = cache.get(cacheKey);
+      if (cached) {
+        return {
+          ...cached,
+          cacheHit: true,
+          durationMs: Date.now() - startedAt,
+        };
+      }
+    }
 
     const degradedReasons: string[] = [];
     let embeddingModel: string | null = null;
@@ -437,7 +478,7 @@ export class HybridLegalRetriever {
       );
     }
 
-    return {
+    const result: HybridRetrievalResult = {
       query: request.query,
       detectedIdentifiers,
       filters,
@@ -447,6 +488,7 @@ export class HybridLegalRetriever {
       maxContextChars,
       degraded: degradedReasons.length > 0,
       degradedReasons,
+      cacheHit: false,
       providers: {
         embeddingModel,
         vectorStore: vectorStore?.provider ?? 'unavailable',
@@ -455,6 +497,12 @@ export class HybridLegalRetriever {
       },
       durationMs: Date.now() - startedAt,
     };
+
+    if (cache && cacheKey && !result.degraded) {
+      cache.set(cacheKey, result);
+    }
+
+    return result;
   }
 
   private buildProvenance(

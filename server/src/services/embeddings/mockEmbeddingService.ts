@@ -4,6 +4,7 @@ import type {
   EmbeddingService,
   LlmTokenUsage,
 } from '../interfaces/index.js';
+import { recordUsage } from '../usage/index.js';
 
 /**
  * Deterministic offline embedding adapter used ONLY in automated Vitest suites
@@ -54,6 +55,7 @@ export class MockDeterministicEmbeddingService implements EmbeddingService {
   }
 
   async embedDocuments(texts: string[]): Promise<EmbeddingBatchResult> {
+    const startedAt = Date.now();
     this.callCount += texts.length;
     const vectors = texts.map((t) => this.vectorize(t));
     const usage: LlmTokenUsage = {
@@ -61,6 +63,18 @@ export class MockDeterministicEmbeddingService implements EmbeddingService {
       outputTokens: 0,
       model: this.model,
     };
+    void recordUsage({
+      provider: this.provider,
+      model: this.model,
+      operationType: 'EMBEDDING_DOCUMENT',
+      inputTokens: usage.inputTokens,
+      outputTokens: 0,
+      requestStatus: 'SUCCESS',
+      durationMs: Date.now() - startedAt,
+      errorCode: null,
+      estimatedCostInr: null,
+      estimatedCostUsd: null,
+    });
     return {
       vectors,
       model: this.model,
@@ -72,14 +86,28 @@ export class MockDeterministicEmbeddingService implements EmbeddingService {
   async embedQuery(
     text: string
   ): Promise<{ vector: number[]; model: string; dimensions: number; usage: LlmTokenUsage }> {
+    const startedAt = Date.now();
     this.callCount += 1;
     const vector = this.vectorize(text);
+    const inputTokens = Math.max(1, Math.ceil(text.length / 4));
+    void recordUsage({
+      provider: this.provider,
+      model: this.model,
+      operationType: 'EMBEDDING_QUERY',
+      inputTokens,
+      outputTokens: 0,
+      requestStatus: 'SUCCESS',
+      durationMs: Date.now() - startedAt,
+      errorCode: null,
+      estimatedCostInr: null,
+      estimatedCostUsd: null,
+    });
     return {
       vector,
       model: this.model,
       dimensions: this.dimensions,
       usage: {
-        inputTokens: Math.max(1, Math.ceil(text.length / 4)),
+        inputTokens,
         outputTokens: 0,
         model: this.model,
       },

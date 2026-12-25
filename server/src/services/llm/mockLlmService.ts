@@ -13,6 +13,7 @@ import type {
   SuppliedFact,
 } from '../research/schemas.js';
 import { runDeterministicClaimAudit } from '../verification/claimVerifier.js';
+import { mapSchemaNameToOperationType, recordUsage } from '../usage/index.js';
 
 const MONTH_MAP: Record<string, string> = {
   jan: '01',
@@ -260,6 +261,26 @@ export class MockDeterministicLlmService implements LlmService {
   readonly model = 'mock-deterministic-v1';
 
   async generateStructured<T>(
+    request: LlmStructuredRequest<T>
+  ): Promise<LlmGenerationResult<T>> {
+    const startedAt = Date.now();
+    const result = await this.generateStructuredInner(request);
+    void recordUsage({
+      provider: this.provider,
+      model: this.model,
+      operationType: mapSchemaNameToOperationType(request.schemaName),
+      inputTokens: result.usage.inputTokens,
+      outputTokens: result.usage.outputTokens,
+      requestStatus: 'SUCCESS',
+      durationMs: Date.now() - startedAt,
+      errorCode: null,
+      estimatedCostInr: null,
+      estimatedCostUsd: null,
+    });
+    return result;
+  }
+
+  private async generateStructuredInner<T>(
     request: LlmStructuredRequest<T>
   ): Promise<LlmGenerationResult<T>> {
     if (request.schemaName === 'StructuredResearchAnswer') {

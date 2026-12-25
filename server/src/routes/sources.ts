@@ -24,7 +24,11 @@ import {
 } from '../models/DocumentChunk.js';
 import { IngestionPipeline } from '../services/ingestion/index.js';
 import { parseLegalDocumentStructure } from '../services/parsing/index.js';
-import { indexLegalDocument, rebuildCorpusEmbeddings } from '../services/retrieval/index.js';
+import {
+  indexLegalDocument,
+  invalidateRetrievalCache,
+  rebuildCorpusEmbeddings,
+} from '../services/retrieval/index.js';
 import { createStorageService } from '../services/storage/index.js';
 import { persistParsedDocumentProvisions } from '../services/versioning/index.js';
 import { AppError, asyncHandler } from '../utils/errors.js';
@@ -565,6 +569,7 @@ sourcesRouter.post(
       : undefined;
 
     const result = await pipeline.reingestDocument(id, { replacementFile });
+    invalidateRetrievalCache();
     res.status(200).json({
       outcome: result.outcome,
       document: toLegalDocumentSummaryDTO(result.document),
@@ -610,6 +615,7 @@ sourcesRouter.patch(
     if (updates.amendmentInfo !== undefined) doc.amendmentInfo = updates.amendmentInfo;
 
     await doc.save();
+    invalidateRetrievalCache();
 
     res.status(200).json({
       document: toLegalDocumentSummaryDTO(doc),

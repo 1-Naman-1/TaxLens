@@ -1,14 +1,18 @@
-import { ArrowRight, BookOpen, Database, History, Info } from 'lucide-react';
+import { ArrowRight, BookOpen, Database, ExternalLink, History, Info } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { fetchResearchHistory } from '../api/research';
 import { fetchSources } from '../api/sources';
 import { EmptyState } from '../components/EmptyState';
+import type { ResearchHistoryItem } from '../types/research';
 import type { CorpusStats } from '../types/sources';
 
 export function DashboardPage() {
   const [draftQuery, setDraftQuery] = useState('');
   const [corpusStats, setCorpusStats] = useState<CorpusStats | null>(null);
   const [corpusError, setCorpusError] = useState<string | null>(null);
+  const [recentItems, setRecentItems] = useState<ResearchHistoryItem[]>([]);
+  const [recentLoaded, setRecentLoaded] = useState(false);
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -23,6 +27,19 @@ export function DashboardPage() {
       .catch((err) => {
         if (active) {
           setCorpusError(err instanceof Error ? err.message : 'Unable to fetch corpus status.');
+        }
+      });
+
+    fetchResearchHistory({ limit: 5 })
+      .then((res) => {
+        if (active) {
+          setRecentItems(res.items);
+          setRecentLoaded(true);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setRecentLoaded(true);
         }
       });
     return () => {
@@ -51,7 +68,7 @@ export function DashboardPage() {
             </p>
           </div>
           <span className="rounded border border-[#E4E4E7] bg-[#FFFFFF] px-2 py-1 font-mono text-[11px] text-[#52525B]">
-            Phase 5 · Query Planner
+            TaxLens MVP
           </span>
         </div>
       </header>
@@ -115,20 +132,47 @@ export function DashboardPage() {
               View history
             </Link>
           </div>
-          <EmptyState
-            icon={<History className="h-4 w-4" aria-hidden="true" />}
-            title="No saved research sessions"
-            badge="0 sessions"
-            description="Your saved research threads, extracted facts, and source-grounded notes will appear here once the research workflow and history persistence are connected in Phases 6–8."
-            action={
-              <Link
-                to="/research"
-                className="inline-flex items-center gap-1.5 rounded-md border border-[#E4E4E7] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#09090B] hover:bg-[#F4F4F5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900"
-              >
-                Open Research Workspace
-              </Link>
-            }
-          />
+          {recentLoaded && recentItems.length > 0 ? (
+            <div className="divide-y divide-[#E4E4E7] rounded-lg border border-[#E4E4E7] bg-[#FFFFFF]">
+              {recentItems.map((item) => (
+                <Link
+                  key={item.id}
+                  to={`/research/${item.id}`}
+                  className="flex items-start justify-between gap-3 px-4 py-3 transition-colors hover:bg-[#FAFAFA]"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-semibold text-[#09090B]">{item.title}</p>
+                    <p className="mt-0.5 line-clamp-1 text-[11px] text-[#71717A]">
+                      {item.originalQuery}
+                    </p>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2 font-mono text-[10px] text-[#71717A]">
+                      <span>{item.status}</span>
+                      <span>·</span>
+                      <span>{item.sourceCount} source{item.sourceCount === 1 ? '' : 's'}</span>
+                      <span>·</span>
+                      <span>{new Date(item.updatedAt).toLocaleDateString()}</span>
+                    </div>
+                  </div>
+                  <ExternalLink className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#71717A]" aria-hidden="true" />
+                </Link>
+              ))}
+            </div>
+          ) : (
+            <EmptyState
+              icon={<History className="h-4 w-4" aria-hidden="true" />}
+              title={recentLoaded ? 'No saved research sessions' : 'Loading recent research...'}
+              badge={`${recentItems.length} sessions`}
+              description="Your saved research threads, extracted facts, and source-grounded notes will appear here after you analyze or run a query."
+              action={
+                <Link
+                  to="/research"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-[#E4E4E7] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#09090B] hover:bg-[#F4F4F5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900"
+                >
+                  Open Research Workspace
+                </Link>
+              }
+            />
+          )}
         </section>
 
         <section aria-labelledby="corpus-status-heading" className="flex flex-col">

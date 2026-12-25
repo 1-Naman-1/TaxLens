@@ -38,6 +38,7 @@ import {
   HybridLegalRetriever,
   type RetrievedCandidateProvenance,
 } from '../retrieval/hybridRetriever.js';
+import { runWithUsageContext, setCurrentUsageSessionId } from '../usage/index.js';
 import {
   enrichTemporalResolutionWithCorpus,
   resolveTemporalApplicability,
@@ -867,6 +868,7 @@ export function buildResearchGraph(deps: ResearchWorkflowDeps = {}) {
         sessionDoc.activeQueryPlan = state.queryPlan as unknown as Record<string, unknown>;
       }
       await sessionDoc.save();
+      setCurrentUsageSessionId(sessionDoc.id ?? String(sessionDoc._id));
 
       const sessionObjId = sessionDoc._id as mongoose.Types.ObjectId;
       const existingResults = await ResearchResult.find({ sessionId: sessionObjId }).sort({
@@ -1016,8 +1018,14 @@ export async function executeResearchWorkflow(
 
   const compiled = buildResearchGraph(deps);
 
-  try {
-    const finalState = await compiled.invoke({
+  return runWithUsageContext(
+    {
+      userId: input.userId,
+      sessionId: existingSession ? existingSession.id ?? String(existingSession._id) : null,
+    },
+    async () => {
+      try {
+        const finalState = await compiled.invoke({
       workflowRunId,
       startedAt,
       sessionId: existingSession ? existingSession.id ?? String(existingSession._id) : null,
@@ -1206,4 +1214,6 @@ export async function executeResearchWorkflow(
       providerError,
     };
   }
+    }
+  );
 }
