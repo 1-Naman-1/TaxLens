@@ -12,6 +12,7 @@ import type {
   ResearchContext,
   SuppliedFact,
 } from '../research/schemas.js';
+import { runDeterministicClaimAudit } from '../verification/claimVerifier.js';
 
 const MONTH_MAP: Record<string, string> = {
   jan: '01',
@@ -263,6 +264,18 @@ export class MockDeterministicLlmService implements LlmService {
   ): Promise<LlmGenerationResult<T>> {
     if (request.schemaName === 'StructuredResearchAnswer') {
       return this.generateMockAnswerSynthesis(request);
+    }
+    if (request.schemaName === 'ClaimVerificationAudit') {
+      const payload = runDeterministicClaimAudit(request.prompt);
+      const validated = request.schema.parse(payload);
+      return {
+        data: validated,
+        usage: {
+          inputTokens: Math.max(1, Math.ceil(request.prompt.length / 4)),
+          outputTokens: Math.max(1, Math.ceil(JSON.stringify(validated).length / 4)),
+          model: this.model,
+        },
+      };
     }
 
     const query = extractOriginalQueryFromPrompt(request.prompt);
@@ -794,7 +807,7 @@ export class MockDeterministicLlmService implements LlmService {
         })),
         uncertaintiesAndVerificationPoints: [
           'This response is generated in deterministic offline mode (LLM_PROVIDER=mock) for testing and workflow validation.',
-          'Full claim-to-evidence verification runs in Phase 7. Inspect the original official source and obtain qualified Chartered Accountant review before relying on any conclusion.',
+          'Inspect the Verification Audit panel and original official sources, and obtain qualified Chartered Accountant review before relying on any conclusion.',
         ],
       },
     };

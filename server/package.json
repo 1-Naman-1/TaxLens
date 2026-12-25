@@ -13,6 +13,7 @@
     "ingest:batch": "tsx src/scripts/ingestBatch.ts",
     "index:rebuild": "tsx src/scripts/rebuildEmbeddings.ts",
     "eval:retrieval": "tsx src/scripts/evalRetrieval.ts",
+    "eval": "tsx src/scripts/evalRunner.ts",
     "test": "vitest run"
   },
   "dependencies": {

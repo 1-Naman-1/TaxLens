@@ -9,7 +9,8 @@ const STEP_CONFIG: Array<{
   { key: 'facts', label: 'Extracting facts', stages: ['QUERY_UNDERSTANDING'] },
   { key: 'law', label: 'Resolving applicable law', stages: ['TEMPORAL_RESOLUTION', 'QUERY_PLANNING'] },
   { key: 'corpus', label: 'Searching official corpus', stages: ['HYBRID_RETRIEVAL'] },
-  { key: 'draft', label: 'Drafting source-grounded note', stages: ['ANSWER_SYNTHESIS', 'FINALIZING'] },
+  { key: 'draft', label: 'Drafting research note', stages: ['ANSWER_SYNTHESIS'] },
+  { key: 'verify', label: 'Verifying citations & claim support', stages: ['CLAIM_VERIFICATION', 'FINALIZING'] },
 ];
 
 type StepUiStatus = 'pending' | 'active' | 'retrying' | 'done' | 'failed';
@@ -61,7 +62,7 @@ export function ResearchProgressBar({
       aria-label="Research workflow progress"
       className="rounded-lg border border-[#E4E4E7] bg-[#FFFFFF] p-4"
     >
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
         {STEP_CONFIG.map((step, idx) => {
           const status = resolveStepStatus(step.stages, events, isRunning);
           return (

@@ -296,8 +296,9 @@ export function EvidenceViewerDrawer({
           <div className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-3 text-[11px] leading-relaxed text-[#52525B]">
             <p className="font-medium text-[#09090B]">Verification Notice</p>
             <p className="mt-0.5">
-              Status badges reflect stored corpus verification only — never an automated green
-              guarantee. Full claim-to-evidence verification connects in Phase 7.
+              Source URLs, document types, tiers, and excerpts are reconciled directly against the
+              indexed registry during Phase 7 verification. Status badges reflect stored verification
+              state only — never an automated green legal guarantee.
             </p>
           </div>
         </div>

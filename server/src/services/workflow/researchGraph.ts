@@ -12,7 +12,7 @@ import {
   type ResearchResultStatus,
   type RetrievedEvidenceItem,
   type StructuredResearchAnswer,
-  type VerificationHookResults,
+  type VerificationResults,
 } from '../../models/ResearchResult.js';
 import {
   ResearchSession,
@@ -42,6 +42,11 @@ import {
   enrichTemporalResolutionWithCorpus,
   resolveTemporalApplicability,
 } from '../temporal/index.js';
+import {
+  verifyResearchResult,
+  type RegistryLoader,
+  type RegistrySnapshot,
+} from '../verification/index.js';
 
 export const WORKFLOW_STAGES = [
   'QUERY_UNDERSTANDING',
@@ -49,6 +54,7 @@ export const WORKFLOW_STAGES = [
   'QUERY_PLANNING',
   'HYBRID_RETRIEVAL',
   'ANSWER_SYNTHESIS',
+  'CLAIM_VERIFICATION',
   'FINALIZING',
 ] as const;
 
@@ -68,6 +74,8 @@ export const MAX_RETRIEVAL_ATTEMPTS = 2;
 export interface ResearchWorkflowDeps {
   llmService?: LlmService;
   retriever?: HybridLegalRetriever;
+  registryLoader?: RegistryLoader;
+  registrySnapshot?: RegistrySnapshot;
   onStageEvent?: (event: WorkflowStageEvent) => void;
 }
 
@@ -126,7 +134,9 @@ const ResearchGraphAnnotation = Annotation.Root({
   resultStatus: Annotation<ResearchResultStatus | null>(),
   structuredAnswer: Annotation<StructuredResearchAnswer | null>(),
   generatedClaims: Annotation<GeneratedClaimItem[]>(),
-  verificationResults: Annotation<VerificationHookResults | null>(),
+  verificationResults: Annotation<VerificationResults | null>(),
+  verificationRetryRequested: Annotation<boolean>(),
+  verificationRetryReasons: Annotation<string[]>(),
 
   persistedResult: Annotation<ResearchResultDTO | null>(),
   persistedSessionStatus: Annotation<ResearchSessionStatus>(),
@@ -202,6 +212,7 @@ function relaxSubQueryFilters(subQuery: PlannedRetrievalSubQuery): PlannedRetrie
       documentTypes: undefined,
       maxSourceTier: 5,
     },
+    topK: Math.min(12, subQuery.topK + 3),
   };
 }
 
@@ -307,7 +318,7 @@ export function runPhase6VerificationHook(
 ): {
   cleanedAnswer: StructuredResearchAnswer;
   cleanedClaims: GeneratedClaimItem[];
-  verificationResults: VerificationHookResults;
+  verificationResults: VerificationResults;
 } {
   const validKeys = new Set(retrievedEvidence.map((e) => e.evidenceKey));
   const strippedKeys = new Set<string>();
@@ -541,9 +552,11 @@ export function buildResearchGraph(deps: ResearchWorkflowDeps = {}) {
         'HYBRID_RETRIEVAL',
         isRetry ? 'RETRYING' : 'STARTED',
         isRetry
-          ? 'Attempt 1 returned zero candidates — relaxing secondary metadata filters once (bounded retry)...'
+          ? state.verificationRetryRequested
+            ? 'Claim verification found missing evidence — running bounded refined retrieval retry (attempt 2/2)...'
+            : 'Attempt 1 returned zero candidates — relaxing secondary metadata filters once (bounded retry)...'
           : `Searching official corpus across ${plan.subQueries.length} sub-query(s)...`,
-        { attempt, isRetry }
+        { attempt, isRetry, triggeredByVerification: state.verificationRetryRequested }
       );
 
       const retriever = deps.retriever ?? new HybridLegalRetriever();
@@ -559,8 +572,11 @@ export function buildResearchGraph(deps: ResearchWorkflowDeps = {}) {
               .filter((v): v is string => Boolean(v))
           )
         );
+        const triggerReason = state.verificationRetryRequested
+          ? `claim verification missing evidence (${state.verificationRetryReasons.join('; ') || 'insufficient citations'})`
+          : 'zero initial retrieval candidates';
         warnings.push(
-          `Bounded retrieval retry executed (attempt ${attempt}/${MAX_RETRIEVAL_ATTEMPTS}): relaxed strict identifier/documentType filters and included unknown-date records${
+          `Bounded retrieval retry executed (attempt ${attempt}/${MAX_RETRIEVAL_ATTEMPTS}) triggered by ${triggerReason}: relaxed strict identifier/documentType filters and included unknown-date records${
             retainedActs.length > 0 ? ` while retaining actOrRulesName filter (${retainedActs.join(', ')})` : ''
           }.`
         );
@@ -653,6 +669,8 @@ export function buildResearchGraph(deps: ResearchWorkflowDeps = {}) {
       return {
         retrievalAttempts: attempt,
         usedRelaxedRetry: isRetry,
+        verificationRetryRequested: false,
+        verificationRetryReasons: [],
         retrievedEvidence: evidenceItems,
         degradedWarnings: warnings,
         stagesCompleted: appendStage(state.stagesCompleted, stageTag),
@@ -703,23 +721,109 @@ export function buildResearchGraph(deps: ResearchWorkflowDeps = {}) {
     })
 
     .addNode('verificationHook', async (state: ResearchGraphState) => {
+      emitStage(
+        deps,
+        state.workflowRunId,
+        'CLAIM_VERIFICATION',
+        'STARTED',
+        'Validating citations, source hierarchy, dates, and claim-to-evidence support...',
+        { attempt: state.retrievalAttempts }
+      );
+
       const answer = state.structuredAnswer!;
       const rawClaims =
         state.generatedClaims.length > 0
           ? state.generatedClaims
           : extractGeneratedClaims(answer);
 
-      const { cleanedAnswer, cleanedClaims, verificationResults } = runPhase6VerificationHook(
+      const verification = await verifyResearchResult({
+        resultStatus: state.resultStatus ?? 'COMPLETED',
         answer,
-        state.retrievedEvidence,
-        rawClaims
+        claims: rawClaims,
+        retrievedEvidence: state.retrievedEvidence,
+        structuredQuery: state.structuredQuery!,
+        temporalResolution: state.temporalResolution,
+        llmService: deps.llmService,
+        registryLoader: deps.registryLoader,
+        registrySnapshot: deps.registrySnapshot,
+      });
+
+      const canRetry =
+        verification.shouldRetryRetrieval && state.retrievalAttempts < MAX_RETRIEVAL_ATTEMPTS;
+
+      if (canRetry) {
+        emitStage(
+          deps,
+          state.workflowRunId,
+          'CLAIM_VERIFICATION',
+          'RETRYING',
+          `Verification flagged missing evidence (${verification.retryReasons[0] ?? 'insufficient support'}) — triggering bounded retrieval retry...`,
+          {
+            attempt: state.retrievalAttempts,
+            overallStatus: verification.verificationResults.overallStatus,
+            retryReasons: verification.retryReasons,
+          }
+        );
+
+        return {
+          verificationRetryRequested: true,
+          verificationRetryReasons: verification.retryReasons,
+          verificationResults: verification.verificationResults,
+          stagesCompleted: appendStage(state.stagesCompleted, 'CLAIM_VERIFICATION_RETRY_REQUESTED'),
+        };
+      }
+
+      // If retry budget is already spent and verification still failed with missing critical evidence,
+      // force explicit INSUFFICIENT_EVIDENCE abstention with missing-evidence disclosure.
+      let finalStatus: ResearchResultStatus = verification.finalStatus;
+      let finalAnswer = verification.cleanedAnswer;
+      const finalVerification = verification.verificationResults;
+
+      if (verification.shouldRetryRetrieval && state.retrievalAttempts >= MAX_RETRIEVAL_ATTEMPTS) {
+        finalStatus = 'INSUFFICIENT_EVIDENCE';
+        const reasonText = `Verification could not substantiate critical claims after ${state.retrievalAttempts} retrieval attempt(s): ${verification.retryReasons.join(' ')}`;
+        if (
+          finalVerification.overallStatus !== 'FAILED_VERIFICATION' &&
+          finalVerification.overallStatus !== 'INSUFFICIENT_EVIDENCE'
+        ) {
+          finalVerification.overallStatus = 'INSUFFICIENT_EVIDENCE';
+        }
+        finalVerification.notes.push(
+          `Retry budget exhausted (${state.retrievalAttempts}/${MAX_RETRIEVAL_ATTEMPTS}); finalized as INSUFFICIENT_EVIDENCE.`
+        );
+        if (!finalAnswer.shortAnswer.toLowerCase().includes('insufficient evidence')) {
+          finalAnswer = {
+            ...finalAnswer,
+            shortAnswer: `Insufficient evidence after bounded verification (${state.retrievalAttempts}/${MAX_RETRIEVAL_ATTEMPTS} retrieval attempts). ${reasonText}`,
+            uncertaintiesAndVerificationPoints: [
+              reasonText,
+              ...finalAnswer.uncertaintiesAndVerificationPoints,
+            ],
+          };
+        }
+      }
+
+      emitStage(
+        deps,
+        state.workflowRunId,
+        'CLAIM_VERIFICATION',
+        'COMPLETED',
+        `Verification complete: ${finalVerification.overallStatus} (${finalVerification.metrics?.supportedCount ?? 0} supported, ${finalVerification.metrics?.removedCount ?? 0} removed, ${finalVerification.metrics?.strippedInvalidCitations ?? 0} stripped).`,
+        {
+          overallStatus: finalVerification.overallStatus,
+          metrics: finalVerification.metrics,
+        }
       );
 
       return {
-        structuredAnswer: cleanedAnswer,
-        generatedClaims: cleanedClaims,
-        verificationResults,
-        stagesCompleted: appendStage(state.stagesCompleted, 'VERIFICATION_HOOK_PHASE_6'),
+        resultStatus: finalStatus,
+        structuredAnswer: finalAnswer,
+        generatedClaims: verification.cleanedClaims,
+        retrievedEvidence: verification.verifiedEvidence,
+        verificationResults: finalVerification,
+        verificationRetryRequested: false,
+        verificationRetryReasons: [],
+        stagesCompleted: appendStage(state.stagesCompleted, 'CLAIM_VERIFICATION_PHASE_7'),
       };
     })
 
@@ -786,8 +890,21 @@ export function buildResearchGraph(deps: ResearchWorkflowDeps = {}) {
         structuredAnswer: state.structuredAnswer!,
         generatedClaims: state.generatedClaims,
         verificationResults: state.verificationResults ?? {
-          stage: 'PHASE_6_PRE_VERIFICATION',
+          stage: 'PHASE_7_VERIFIED',
+          overallStatus: 'INSUFFICIENT_EVIDENCE',
           checkedAt: new Date(),
+          checksPerformed: [],
+          metrics: {
+            totalClaims: 0,
+            supportedCount: 0,
+            partiallySupportedCount: 0,
+            unsupportedCount: 0,
+            removedCount: 0,
+            strippedInvalidCitations: 0,
+            conflictsDetected: 0,
+          },
+          claimAudits: [],
+          strippedCitations: [],
           notes: [],
         },
         executionMeta: {
@@ -848,7 +965,15 @@ export function buildResearchGraph(deps: ResearchWorkflowDeps = {}) {
       return 'synthesizeAnswer';
     })
     .addEdge('synthesizeAnswer', 'verificationHook')
-    .addEdge('verificationHook', 'persistResult')
+    .addConditionalEdges('verificationHook', (state: ResearchGraphState) => {
+      if (
+        state.verificationRetryRequested &&
+        state.retrievalAttempts < MAX_RETRIEVAL_ATTEMPTS
+      ) {
+        return 'executeHybridRetrieval';
+      }
+      return 'persistResult';
+    })
     .addEdge('persistResult', END);
 
   return graph.compile();
@@ -921,6 +1046,8 @@ export async function executeResearchWorkflow(
       structuredAnswer: null,
       generatedClaims: [],
       verificationResults: null,
+      verificationRetryRequested: false,
+      verificationRetryReasons: [],
 
       persistedResult: null,
       persistedSessionStatus: existingSession?.status ?? 'DRAFT',
@@ -1039,8 +1166,12 @@ export async function executeResearchWorkflow(
           structuredAnswer: buildFallbackFailedAnswer(existingStructured, providerError),
           generatedClaims: [],
           verificationResults: {
-            stage: 'PHASE_6_PRE_VERIFICATION',
+            stage: 'PHASE_7_VERIFIED',
+            overallStatus: 'FAILED_VERIFICATION',
             checkedAt: null,
+            checksPerformed: [],
+            claimAudits: [],
+            strippedCitations: [],
             notes: [`Workflow failed before completion: ${providerError.code}`],
           },
           executionMeta: {

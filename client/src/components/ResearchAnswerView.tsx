@@ -2,15 +2,21 @@ import {
   AlertTriangle,
   BookOpen,
   CalendarClock,
+  ChevronDown,
+  ChevronRight,
   ExternalLink,
   FileText,
   Scale,
   ShieldAlert,
+  ShieldCheck,
 } from 'lucide-react';
+import { useState } from 'react';
 import type {
+  ClaimAuditItem,
   ReasoningBasisType,
   ResearchResultDTO,
   RetrievedEvidenceItem,
+  VerificationOverallStatus,
 } from '../types/research';
 
 interface ResearchAnswerViewProps {
@@ -20,22 +26,85 @@ interface ResearchAnswerViewProps {
 }
 
 const BASIS_LABELS: Record<ReasoningBasisType, string> = {
-  STATUTORY_TEXT: 'Statutory Text',
-  DEPARTMENTAL_GUIDANCE: 'Departmental Guidance',
+  STATUTORY_TEXT: 'Statutory Source Text',
+  DEPARTMENTAL_GUIDANCE: 'Departmental Guidance (Non-Statutory)',
   AI_INTERPRETATION: 'AI Interpretation',
+  USER_FACT_ASSUMPTION: 'Assumption / Unresolved Question',
+  UNRESOLVED_QUESTION: 'Assumption / Unresolved Question',
 };
+
+const OVERALL_STATUS_CONFIG: Record<
+  VerificationOverallStatus,
+  { label: string; containerClass: string; badgeClass: string; textClass: string }
+> = {
+  EVIDENCE_CHECKS_PASSED: {
+    label: 'Evidence Checks Passed',
+    containerClass: 'border-[#18181B]/25 bg-[#FFFFFF]',
+    badgeClass: 'border-[#18181B] bg-[#18181B] text-[#FFFFFF]',
+    textClass: 'text-[#09090B]',
+  },
+  PASSED_WITH_CAVEATS: {
+    label: 'Passed with Caveats',
+    containerClass: 'border-[#EAB308]/40 bg-[#FEFCE8]',
+    badgeClass: 'border-[#EAB308]/50 bg-[#FFFFFF] text-[#854D0E]',
+    textClass: 'text-[#854D0E]',
+  },
+  INSUFFICIENT_EVIDENCE: {
+    label: 'Insufficient Evidence — Abstained',
+    containerClass: 'border-[#EAB308]/40 bg-[#FEFCE8]',
+    badgeClass: 'border-[#EAB308]/50 bg-[#FFFFFF] text-[#854D0E]',
+    textClass: 'text-[#854D0E]',
+  },
+  FAILED_VERIFICATION: {
+    label: 'Verification Failed',
+    containerClass: 'border-[#FCA5A5] bg-[#FEF2F2]',
+    badgeClass: 'border-[#FCA5A5] bg-[#FFFFFF] text-[#991B1B]',
+    textClass: 'text-[#991B1B]',
+  },
+};
+
+function getReasoningContainerClass(basisType: ReasoningBasisType): string {
+  switch (basisType) {
+    case 'STATUTORY_TEXT':
+      return 'border-[#E4E4E7] border-l-[3px] border-l-[#18181B] bg-[#FFFFFF]';
+    case 'DEPARTMENTAL_GUIDANCE':
+      return 'border-[#D4D4D8] border-l-[3px] border-l-[#52525B] bg-[#F4F4F5]';
+    case 'AI_INTERPRETATION':
+      return 'border-[#EAB308]/35 border-l-[3px] border-l-[#EAB308] bg-[#FEFCE8]/60';
+    case 'USER_FACT_ASSUMPTION':
+    case 'UNRESOLVED_QUESTION':
+      return 'border-dashed border-[#D4D4D8] border-l-[3px] border-l-[#71717A] bg-[#FAFAFA]';
+  }
+}
 
 function BasisBadge({ basisType }: { basisType: ReasoningBasisType }) {
   const classes =
     basisType === 'STATUTORY_TEXT'
       ? 'border-[#18181B]/30 bg-[#18181B] text-[#FFFFFF]'
       : basisType === 'DEPARTMENTAL_GUIDANCE'
-        ? 'border-[#D4D4D8] bg-[#F4F4F5] text-[#09090B]'
-        : 'border-[#EAB308]/40 bg-[#FEFCE8] text-[#854D0E]';
+        ? 'border-[#D4D4D8] bg-[#FFFFFF] text-[#09090B]'
+        : basisType === 'AI_INTERPRETATION'
+          ? 'border-[#EAB308]/45 bg-[#FEFCE8] text-[#854D0E]'
+          : 'border-dashed border-[#A1A1AA] bg-[#FAFAFA] text-[#52525B]';
 
   return (
     <span className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] ${classes}`}>
       {BASIS_LABELS[basisType]}
+    </span>
+  );
+}
+
+function AuditStatusBadge({ status }: { status: ClaimAuditItem['supportStatus'] }) {
+  const cls =
+    status === 'SUPPORTED'
+      ? 'border-[#18181B]/30 bg-[#FFFFFF] text-[#09090B]'
+      : status === 'PARTIALLY_SUPPORTED'
+        ? 'border-[#EAB308]/45 bg-[#FEFCE8] text-[#854D0E]'
+        : 'border-[#FCA5A5] bg-[#FEF2F2] text-[#991B1B]';
+
+  return (
+    <span className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] ${cls}`}>
+      {status}
     </span>
   );
 }
@@ -126,6 +195,8 @@ export function ResearchAnswerView({
   selectedEvidenceKey,
   onSelectEvidenceKey,
 }: ResearchAnswerViewProps) {
+  const [auditExpanded, setAuditExpanded] = useState(false);
+
   const ans = result.structuredAnswer;
   const evidenceByKey = new Map<string, RetrievedEvidenceItem>(
     result.retrievedEvidence.map((e) => [e.evidenceKey, e])
@@ -133,6 +204,20 @@ export function ResearchAnswerView({
   const validKeys = new Set(evidenceByKey.keys());
   const isInsufficient = result.status === 'INSUFFICIENT_EVIDENCE';
   const isFailed = result.status === 'FAILED';
+
+  const vr = result.verificationResults;
+  const overallStatus: VerificationOverallStatus =
+    vr.overallStatus ??
+    (isFailed
+      ? 'FAILED_VERIFICATION'
+      : isInsufficient
+        ? 'INSUFFICIENT_EVIDENCE'
+        : 'PASSED_WITH_CAVEATS');
+  const statusUi = OVERALL_STATUS_CONFIG[overallStatus];
+  const metrics = vr.metrics;
+  const strippedCitations = vr.strippedCitations ?? [];
+  const claimAudits = vr.claimAudits ?? [];
+  const checksPerformed = vr.checksPerformed ?? [];
 
   return (
     <div className="space-y-4">
@@ -160,9 +245,194 @@ export function ResearchAnswerView({
           </span>
         </div>
         <span className="font-mono text-[10px] text-[#71717A]">
-          {result.verificationResults.stage} (Phase 7 verification pending)
+          {vr.stage}
         </span>
       </div>
+
+      {/* Honest Verification Status Banner & Expandable Audit (NO misleading green verified badge) */}
+      <section
+        aria-label="Verification status and audit"
+        className={`rounded-lg border p-4 ${statusUi.containerClass}`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            {overallStatus === 'EVIDENCE_CHECKS_PASSED' ? (
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#09090B]" aria-hidden="true" />
+            ) : (
+              <ShieldAlert className={`mt-0.5 h-4 w-4 shrink-0 ${statusUi.textClass}`} aria-hidden="true" />
+            )}
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={`rounded border px-2 py-0.5 font-mono text-[11px] font-semibold ${statusUi.badgeClass}`}>
+                  {statusUi.label}
+                </span>
+                {metrics && (
+                  <span className="font-mono text-[11px] text-[#52525B]">
+                    {metrics.supportedCount} supported · {metrics.partiallySupportedCount} partial ·{' '}
+                    {metrics.removedCount} removed · {metrics.strippedInvalidCitations} citation
+                    {metrics.strippedInvalidCitations === 1 ? '' : 's'} stripped ·{' '}
+                    {metrics.conflictsDetected} conflict
+                    {metrics.conflictsDetected === 1 ? '' : 's'}
+                  </span>
+                )}
+              </div>
+              <p className={`mt-1 text-[11px] leading-snug ${statusUi.textClass}`}>
+                Reflects automated registry, hierarchy, quote, date, certainty, and claim-support checks — not legal certification. Always inspect the official source before relying on any conclusion.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAuditExpanded((prev) => !prev)}
+            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#D4D4D8] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#09090B] hover:bg-[#F4F4F5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900"
+          >
+            {auditExpanded ? (
+              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>Verification Audit</span>
+          </button>
+        </div>
+
+        {strippedCitations.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-[#E4E4E7]/80 pt-2.5 text-[11px]">
+            <span className="font-semibold text-[#991B1B]">Removed invalid citations:</span>
+            {strippedCitations.slice(0, 6).map((sc, i) => (
+              <span
+                key={`${sc.originalValue}-${i}`}
+                title={sc.reason}
+                className="inline-flex cursor-not-allowed items-center rounded border border-[#FCA5A5] bg-[#FEF2F2] px-1.5 py-0.5 font-mono text-[10px] text-[#991B1B] line-through"
+              >
+                {sc.originalValue}
+              </span>
+            ))}
+            {strippedCitations.length > 6 && (
+              <span className="font-mono text-[10px] text-[#71717A]">
+                +{strippedCitations.length - 6} more in audit
+              </span>
+            )}
+          </div>
+        )}
+
+        {auditExpanded && (
+          <div className="mt-3 space-y-3 border-t border-[#E4E4E7] pt-3 text-xs">
+            {checksPerformed.length > 0 && (
+              <div>
+                <h3 className="text-[10px] font-semibold uppercase tracking-wider text-[#52525B]">
+                  Checks Performed ({checksPerformed.length})
+                </h3>
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {checksPerformed.map((chk) => (
+                    <span
+                      key={chk}
+                      className="rounded border border-[#E4E4E7] bg-[#FFFFFF] px-1.5 py-0.5 font-mono text-[10px] text-[#52525B]"
+                    >
+                      {chk}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {strippedCitations.length > 0 && (
+              <div>
+                <h3 className="text-[10px] font-semibold uppercase tracking-wider text-[#991B1B]">
+                  Stripped / Invalidated Citations ({strippedCitations.length})
+                </h3>
+                <ul className="mt-1.5 space-y-1.5">
+                  {strippedCitations.map((sc, idx) => (
+                    <li
+                      key={`${sc.location}-${idx}`}
+                      className="rounded border border-[#FCA5A5]/70 bg-[#FFFFFF] px-2.5 py-2 text-[11px]"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded border border-[#FCA5A5] bg-[#FEF2F2] px-1.5 py-0.5 font-mono text-[10px] text-[#991B1B] line-through">
+                          {sc.originalValue}
+                        </span>
+                        <span className="font-mono text-[10px] text-[#71717A]">
+                          {sc.kind} · {sc.location}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[#52525B]">{sc.reason}</p>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {claimAudits.length > 0 && (
+              <div>
+                <h3 className="text-[10px] font-semibold uppercase tracking-wider text-[#52525B]">
+                  Claim-by-Claim Audit ({claimAudits.length})
+                </h3>
+                <ul className="mt-1.5 space-y-2">
+                  {claimAudits.map((audit) => (
+                    <li
+                      key={audit.claimId}
+                      className={[
+                        'rounded border p-2.5 text-[11px]',
+                        audit.actionTaken === 'REMOVED'
+                          ? 'border-[#FCA5A5]/80 bg-[#FEF2F2]/60'
+                          : 'border-[#E4E4E7] bg-[#FFFFFF]',
+                      ].join(' ')}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono font-semibold text-[#09090B]">
+                            {audit.claimId}
+                          </span>
+                          <AuditStatusBadge status={audit.supportStatus} />
+                          <span className="rounded border border-[#D4D4D8] bg-[#FAFAFA] px-1.5 py-0.5 font-mono text-[9px] text-[#52525B]">
+                            {audit.claimCategory}
+                          </span>
+                        </div>
+                        <span className="rounded border border-[#E4E4E7] bg-[#F4F4F5] px-1.5 py-0.5 font-mono text-[9px] font-medium text-[#09090B]">
+                          {audit.actionTaken}
+                        </span>
+                      </div>
+                      <p
+                        className={[
+                          'mt-1.5 text-[#09090B]',
+                          audit.actionTaken === 'REMOVED' ? 'line-through opacity-80' : '',
+                        ].join(' ')}
+                      >
+                        {audit.claimText}
+                      </p>
+                      {audit.issues.length > 0 && (
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          {audit.issues.map((iss) => (
+                            <span
+                              key={iss}
+                              className="rounded border border-[#EAB308]/40 bg-[#FEFCE8] px-1.5 py-0.5 font-mono text-[9px] text-[#854D0E]"
+                            >
+                              {iss}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      <p className="mt-1 text-[#52525B]">{audit.rationale}</p>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {vr.notes.length > 0 && (
+              <div>
+                <h3 className="text-[10px] font-semibold uppercase tracking-wider text-[#52525B]">
+                  Audit Notes
+                </h3>
+                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-[#52525B]">
+                  {vr.notes.map((n, i) => (
+                    <li key={i}>{n}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
 
       {/* 1. Conclusion (Short Answer) */}
       <section
@@ -369,23 +639,31 @@ export function ResearchAnswerView({
         </div>
       </section>
 
-      {/* 3. Reasoning */}
+      {/* 3. Reasoning with 4-Way Epistemic Separation (FR-08) */}
       {ans.reasoning.length > 0 && (
         <section
           aria-labelledby="answer-reasoning-heading"
           className="rounded-lg border border-[#E4E4E7] bg-[#FFFFFF] p-5"
         >
-          <div className="flex items-center justify-between gap-2 border-b border-[#E4E4E7] pb-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E4E7] pb-2.5">
             <h2 id="answer-reasoning-heading" className="text-sm font-semibold text-[#09090B]">
-              Reasoning
+              Reasoning &amp; Epistemic Breakdown
             </h2>
-            <span className="font-mono text-[10px] text-[#71717A]">FR-09 · §6</span>
+            <span className="font-mono text-[10px] text-[#71717A]">FR-08 · FR-09 §6</span>
           </div>
+
+          <div className="mt-2.5 flex flex-wrap gap-1.5">
+            <BasisBadge basisType="STATUTORY_TEXT" />
+            <BasisBadge basisType="DEPARTMENTAL_GUIDANCE" />
+            <BasisBadge basisType="AI_INTERPRETATION" />
+            <BasisBadge basisType="USER_FACT_ASSUMPTION" />
+          </div>
+
           <ol className="mt-3 space-y-3">
             {ans.reasoning.map((step, idx) => (
               <li
                 key={idx}
-                className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-3.5 text-xs"
+                className={`rounded-md border p-3.5 text-xs ${getReasoningContainerClass(step.basisType)}`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold text-[#09090B]">

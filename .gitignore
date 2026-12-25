@@ -4,3 +4,4 @@ dist/
 .env.local
 PRD.md
 server/storage/
+server/eval/reports/

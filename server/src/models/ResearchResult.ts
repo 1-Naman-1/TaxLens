@@ -19,8 +19,61 @@ export const REASONING_BASIS_TYPES = [
   'STATUTORY_TEXT',
   'DEPARTMENTAL_GUIDANCE',
   'AI_INTERPRETATION',
+  'USER_FACT_ASSUMPTION',
+  'UNRESOLVED_QUESTION',
 ] as const;
 export type ReasoningBasisType = (typeof REASONING_BASIS_TYPES)[number];
+
+export const VERIFICATION_OVERALL_STATUSES = [
+  'EVIDENCE_CHECKS_PASSED',
+  'PASSED_WITH_CAVEATS',
+  'INSUFFICIENT_EVIDENCE',
+  'FAILED_VERIFICATION',
+] as const;
+export type VerificationOverallStatus = (typeof VERIFICATION_OVERALL_STATUSES)[number];
+
+export const CLAIM_SUPPORT_STATUSES = [
+  'SUPPORTED',
+  'PARTIALLY_SUPPORTED',
+  'UNSUPPORTED',
+  'CONTRADICTED',
+] as const;
+export type ClaimSupportStatus = (typeof CLAIM_SUPPORT_STATUSES)[number];
+
+export const CLAIM_CATEGORIES = [
+  'STATUTORY_SOURCE_TEXT',
+  'DEPARTMENTAL_GUIDANCE',
+  'AI_INTERPRETATION',
+  'USER_FACT_ASSUMPTION',
+  'UNRESOLVED_QUESTION',
+] as const;
+export type ClaimCategory = (typeof CLAIM_CATEGORIES)[number];
+
+export const VERIFICATION_ISSUE_FLAGS = [
+  'MISSING_CITATION',
+  'HALLUCINATED_REFERENCE',
+  'QUOTE_NOT_IN_SOURCE',
+  'SOURCE_TIER_MISMATCH',
+  'TEMPORAL_MISMATCH',
+  'OVERSTATED_CERTAINTY',
+  'UNSUPPLIED_FACT_INTRODUCED',
+  'CONFLICTING_SOURCES',
+] as const;
+export type VerificationIssueFlag = (typeof VERIFICATION_ISSUE_FLAGS)[number];
+
+export const VERIFICATION_ACTIONS_TAKEN = [
+  'KEPT',
+  'DOWNGRADED_TO_QUALIFIED',
+  'RECLASSIFIED_GUIDANCE',
+  'REMOVED',
+] as const;
+export type VerificationActionTaken = (typeof VERIFICATION_ACTIONS_TAKEN)[number];
+
+export const VERIFICATION_STAGES = [
+  'PHASE_6_PRE_VERIFICATION',
+  'PHASE_7_VERIFIED',
+] as const;
+export type VerificationStage = (typeof VERIFICATION_STAGES)[number];
 
 // ---------------------------------------------------------------------------
 // Zod Schemas for FR-09 Structured Research Answer (10 Required Sections)
@@ -172,11 +225,47 @@ export interface GeneratedClaimItem {
   basisType: string;
 }
 
-export interface VerificationHookResults {
-  stage: 'PHASE_6_PRE_VERIFICATION';
+export interface ClaimAuditItem {
+  claimId: string;
+  claimText: string;
+  citedEvidenceKeys: string[];
+  supportStatus: ClaimSupportStatus;
+  claimCategory: ClaimCategory;
+  issues: VerificationIssueFlag[];
+  rationale: string;
+  actionTaken: VerificationActionTaken;
+}
+
+export interface StrippedCitationItem {
+  location: string;
+  kind: 'EVIDENCE_KEY' | 'OFFICIAL_URL' | 'PROVISION_IDENTIFIER' | 'EFFECTIVE_DATE';
+  originalValue: string;
+  reason: string;
+}
+
+export interface VerificationMetrics {
+  totalClaims: number;
+  supportedCount: number;
+  partiallySupportedCount: number;
+  unsupportedCount: number;
+  removedCount: number;
+  strippedInvalidCitations: number;
+  conflictsDetected: number;
+}
+
+export interface VerificationResults {
+  stage: VerificationStage;
+  overallStatus?: VerificationOverallStatus;
   checkedAt: Date | null;
+  checksPerformed?: string[];
+  metrics?: VerificationMetrics;
+  claimAudits?: ClaimAuditItem[];
+  strippedCitations?: StrippedCitationItem[];
   notes: string[];
 }
+
+/** @deprecated Use VerificationResults */
+export type VerificationHookResults = VerificationResults;
 
 export interface ExecutionMetadata {
   workflowRunId: string;
@@ -327,18 +416,30 @@ const researchResultSchema = new Schema<ResearchResultDoc>(
       type: {
         stage: {
           type: String,
-          enum: ['PHASE_6_PRE_VERIFICATION'],
+          enum: VERIFICATION_STAGES,
           required: true,
-          default: 'PHASE_6_PRE_VERIFICATION',
+          default: 'PHASE_7_VERIFIED',
+        },
+        overallStatus: {
+          type: String,
+          enum: VERIFICATION_OVERALL_STATUSES,
+          default: undefined,
         },
         checkedAt: { type: Date, default: null },
+        checksPerformed: { type: [String], default: [] },
+        metrics: { type: Schema.Types.Mixed, default: undefined },
+        claimAudits: { type: [Schema.Types.Mixed], default: [] },
+        strippedCitations: { type: [Schema.Types.Mixed], default: [] },
         notes: { type: [String], default: [] },
       },
       _id: false,
       required: true,
       default: () => ({
-        stage: 'PHASE_6_PRE_VERIFICATION',
+        stage: 'PHASE_7_VERIFIED',
         checkedAt: null,
+        checksPerformed: [],
+        claimAudits: [],
+        strippedCitations: [],
         notes: [],
       }),
     },
@@ -403,7 +504,12 @@ export function toResearchResultDTO(doc: ResearchResultDoc): ResearchResultDTO {
     generatedClaims: Array.isArray(doc.generatedClaims) ? [...doc.generatedClaims] : [],
     verificationResults: {
       stage: doc.verificationResults?.stage ?? 'PHASE_6_PRE_VERIFICATION',
+      overallStatus: doc.verificationResults?.overallStatus,
       checkedAt: doc.verificationResults?.checkedAt ?? null,
+      checksPerformed: [...(doc.verificationResults?.checksPerformed ?? [])],
+      metrics: doc.verificationResults?.metrics,
+      claimAudits: [...(doc.verificationResults?.claimAudits ?? [])],
+      strippedCitations: [...(doc.verificationResults?.strippedCitations ?? [])],
       notes: [...(doc.verificationResults?.notes ?? [])],
     },
     executionMeta: {

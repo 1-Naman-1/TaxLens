@@ -1,0 +1,34 @@
+{
+  "schemaVersion": "1.0",
+  "datasetName": "TaxLens CA-Reviewed Evaluation Dataset Template",
+  "description": "Template for anonymised, CA-reviewed Indian income-tax evaluation questions (PRD Section 15.1). Replace placeholders with real anonymised cases reviewed by a qualified Chartered Accountant. NEVER include real client names, PANs, Aadhaar numbers, CINs, bank details, or confidential identifiers.",
+  "isSynthetic": false,
+  "reviewerStatus": "PENDING_CA_REVIEW",
+  "warningBanner": "Replace example placeholders with real anonymised CA-reviewed questions before treating scores as evaluation evidence.",
+  "offlineCorpusFixtures": [],
+  "cases": [
+    {
+      "id": "ca-template-01-current-period",
+      "category": "CURRENT_PERIOD_LOOKUP",
+      "originalQuestion": "[ANONYMISED QUESTION] Indian entity paid a resident professional during FY 2024-25. Which TDS provision and threshold should be examined?",
+      "relevantFacts": [
+        "Payer: Indian company (anonymised)",
+        "Payee: Resident professional",
+        "Period: FY 2024-25"
+      ],
+      "missingFacts": [],
+      "expectedLegalIssue": "TDS withholding applicability for professional or technical fees.",
+      "expectedSourceDocuments": ["Income-tax Act, 1961"],
+      "expectedProvisions": ["194J"],
+      "irrelevantProvisionsToReject": ["194C", "194H"],
+      "relevantDateOrPeriod": "2024-08-15",
+      "expectedActFramework": ["Income-tax Act, 1961"],
+      "expectedVersionIdentifier": null,
+      "knownAmendmentsOrTransitionIssues": ["Confirm applicable threshold and sub-clause rate as amended for FY 2024-25."],
+      "expectedAbstention": false,
+      "expectedClarification": false,
+      "expectedConflictCaveat": false,
+      "expertReviewedExpectedResult": "[TO BE FILLED BY REVIEWING CA — summarise expected provision, conditions, and official citation URL.]"
+    }
+  ]
+}

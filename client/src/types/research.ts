@@ -265,7 +265,72 @@ export type ResearchResultStatus = 'COMPLETED' | 'INSUFFICIENT_EVIDENCE' | 'FAIL
 export type ReasoningBasisType =
   | 'STATUTORY_TEXT'
   | 'DEPARTMENTAL_GUIDANCE'
-  | 'AI_INTERPRETATION';
+  | 'AI_INTERPRETATION'
+  | 'USER_FACT_ASSUMPTION'
+  | 'UNRESOLVED_QUESTION';
+
+export type VerificationOverallStatus =
+  | 'EVIDENCE_CHECKS_PASSED'
+  | 'PASSED_WITH_CAVEATS'
+  | 'INSUFFICIENT_EVIDENCE'
+  | 'FAILED_VERIFICATION';
+
+export type ClaimSupportStatus =
+  | 'SUPPORTED'
+  | 'PARTIALLY_SUPPORTED'
+  | 'UNSUPPORTED'
+  | 'CONTRADICTED';
+
+export type ClaimCategory =
+  | 'STATUTORY_SOURCE_TEXT'
+  | 'DEPARTMENTAL_GUIDANCE'
+  | 'AI_INTERPRETATION'
+  | 'USER_FACT_ASSUMPTION'
+  | 'UNRESOLVED_QUESTION';
+
+export type VerificationIssueFlag =
+  | 'MISSING_CITATION'
+  | 'HALLUCINATED_REFERENCE'
+  | 'QUOTE_NOT_IN_SOURCE'
+  | 'SOURCE_TIER_MISMATCH'
+  | 'TEMPORAL_MISMATCH'
+  | 'OVERSTATED_CERTAINTY'
+  | 'UNSUPPLIED_FACT_INTRODUCED'
+  | 'CONFLICTING_SOURCES';
+
+export type VerificationActionTaken =
+  | 'KEPT'
+  | 'DOWNGRADED_TO_QUALIFIED'
+  | 'RECLASSIFIED_GUIDANCE'
+  | 'REMOVED';
+
+export interface ClaimAuditItem {
+  claimId: string;
+  claimText: string;
+  citedEvidenceKeys: string[];
+  supportStatus: ClaimSupportStatus;
+  claimCategory: ClaimCategory;
+  issues: VerificationIssueFlag[];
+  rationale: string;
+  actionTaken: VerificationActionTaken;
+}
+
+export interface StrippedCitationItem {
+  location: string;
+  kind: 'EVIDENCE_KEY' | 'OFFICIAL_URL' | 'PROVISION_IDENTIFIER' | 'EFFECTIVE_DATE';
+  originalValue: string;
+  reason: string;
+}
+
+export interface VerificationMetrics {
+  totalClaims: number;
+  supportedCount: number;
+  partiallySupportedCount: number;
+  unsupportedCount: number;
+  removedCount: number;
+  strippedInvalidCitations: number;
+  conflictsDetected: number;
+}
 
 export type WorkflowStage =
   | 'QUERY_UNDERSTANDING'
@@ -273,6 +338,7 @@ export type WorkflowStage =
   | 'QUERY_PLANNING'
   | 'HYBRID_RETRIEVAL'
   | 'ANSWER_SYNTHESIS'
+  | 'CLAIM_VERIFICATION'
   | 'FINALIZING';
 
 export interface WorkflowStageEvent {
@@ -402,8 +468,13 @@ export interface ResearchResultDTO {
     basisType: string;
   }>;
   verificationResults: {
-    stage: 'PHASE_6_PRE_VERIFICATION';
+    stage: 'PHASE_6_PRE_VERIFICATION' | 'PHASE_7_VERIFIED';
+    overallStatus?: VerificationOverallStatus;
     checkedAt: string | null;
+    checksPerformed?: string[];
+    metrics?: VerificationMetrics;
+    claimAudits?: ClaimAuditItem[];
+    strippedCitations?: StrippedCitationItem[];
     notes: string[];
   };
   executionMeta: {

@@ -360,7 +360,9 @@ describe('TaxLens Phase 6 LangGraph Research Workflow & APIs', () => {
     expect(result.retrievedEvidence.length).toBeGreaterThanOrEqual(1);
     expect(result.retrievedEvidence[0].evidenceKey).toBe('E1');
     expect(result.retrievedEvidence[0].identifier).toBe('194J');
-    expect(result.verificationResults.stage).toBe('PHASE_6_PRE_VERIFICATION');
+    expect(result.verificationResults.stage).toBe('PHASE_7_VERIFIED');
+    expect(result.verificationResults.overallStatus).toBeTruthy();
+    expect(result.verificationResults.metrics).toBeTruthy();
 
     // Verify all 10 FR-09 structured answer sections exist
     const ans = result.structuredAnswer;
@@ -699,6 +701,7 @@ describe('TaxLens Phase 6 LangGraph Research Workflow & APIs', () => {
     expect(res.text).toContain('TEMPORAL_RESOLUTION');
     expect(res.text).toContain('HYBRID_RETRIEVAL');
     expect(res.text).toContain('ANSWER_SYNTHESIS');
+    expect(res.text).toContain('CLAIM_VERIFICATION');
     expect(res.text).toContain('event: result');
   });
 });
